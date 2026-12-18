@@ -101,6 +101,7 @@ Property `checked`, method `toggle()`. Events `input` and `change`. Keyboard: Sp
 |-----------|---------|-|
 | `count`   | `7`     | Number of metaballs, 2 to 16 |
 | `idle`    |         | Breathes on its own. Off by default: nothing moves unless you touch it |
+| `shading` | `jelly` | `jelly`: candy material with varnish, velvet sheen, rolling swirls and ripples, tuned by the material. `gel`: the lighter gel shading of the other components |
 
 Method `splash(x, y, force = 1)`: throw the goo outward from a point (element coordinates). Method `drip(n = 1)`: make drops bead under it. Grab and pull with the pointer; a quick tap splashes. With `idle`, drops also bead on their own.
 
@@ -211,7 +212,7 @@ For your own gooey things:
 | Export      | |
 |-------------|-|
 | `ticker`    | The shared loop. `ticker.add(sim)`, `ticker.wake(sim)`, `ticker.manual(true)` + `ticker.advance(ms)` for tests and recordings |
-| `Field`     | Metaball renderer: `new Field(canvas).resize(w, h)`, `.draw(prims, palette, { bevel, shade, light })` |
+| `Field`     | Metaball renderer: `new Field(canvas).resize(w, h)`, `.draw(prims, palette, { bevel, shade, light, jelly })`. `jelly: { rough, clear, sheen, iri, skin, size, x, y, wobble, t, r }` switches to the candy material |
 | `SoftBody`  | Ring of point masses: `.shape(w, h, r)`, `.step(dt, material)`, `.path(Path2D)` |
 | `Spring`, `Spring2` | Damped springs, 1D and 2D |
 | `GooElement` | Base class of every element |

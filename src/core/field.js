@@ -9,6 +9,8 @@
 // per pixel, lit like a glossy 3D gel (diffuse, specular, pink rim).
 // Only the bounding box of the goo is redrawn each frame.
 
+import { jelly } from './jelly.js';
+
 const LX = -0.45, LY = -0.62, LZ = 0.64;
 
 export class Field {
@@ -112,6 +114,8 @@ export class Field {
       ? [FR + (255 - FR) * fs, FG + (255 - FG) * fs, FB + (255 - FB) * fs]
       : [C[0], C[1], C[2]];
     const flatA = opacity * 255;
+    // Jelly: a full candy material instead of the simple gel light (see jelly.js).
+    const J = shade && opts.jelly ? jelly(pal, opts.jelly, s, opts.light) : null;
 
     // Tiles of 8 px: bound the field on each tile first. Empty tiles are cleared, tiles
     // surely deep inside get the flat color, only the edge tiles are computed per pixel,
@@ -153,7 +157,15 @@ export class Field {
           for (let y = ty; y < ty1; y++) for (let i = (y * W + tx) * 4 + 3, e = (y * W + tx1) * 4; i < e; i += 4) d[i] = 0;
           continue;
         }
-        if (lo >= 3.5 || (!shade && lo >= 1.2)) {
+        if (J && lo >= 3.5) {
+          for (let y = ty; y < ty1; y++)
+            for (let x = tx, i = (y * W + tx) * 4; x < tx1; x++, i += 4) {
+              const c = J(x + 0.5, y + 0.5, 0, 0, 1);
+              d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = flatA;
+            }
+          continue;
+        }
+        if (!J && (lo >= 3.5 || (!shade && lo >= 1.2))) {
           for (let y = ty; y < ty1; y++)
             for (let i = (y * W + tx) * 4, e = (y * W + tx1) * 4; i < e; i += 4) {
               d[i] = flat[0]; d[i + 1] = flat[1]; d[i + 2] = flat[2]; d[i + 3] = flatA;
@@ -204,6 +216,11 @@ export class Field {
             let t = e / B;
             const tf = (f - 1) * 0.4;
             if (tf > t) t = tf;
+            if (t >= 1 && J) {
+              const c = J(X, Y, 0, 0, 1);
+              d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = a * flatA;
+              continue;
+            }
             if (t >= 1) {
               d[i] = flat[0]; d[i + 1] = flat[1]; d[i + 2] = flat[2]; d[i + 3] = a * flatA;
               continue;
@@ -216,6 +233,11 @@ export class Field {
             const inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
             nx *= inv; ny *= inv;
             const nz = inv;
+            if (J) {
+              const c = J(X, Y, nx, ny, nz);
+              d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = a * flatA;
+              continue;
+            }
             let diff = nx * lx + ny * ly + nz * lz;
             diff = diff < 0 ? 0 : diff;
             let nh = nx * hx + ny * hy + nz * hz;

@@ -85,10 +85,26 @@ A rounded bevel (a quarter circle of radius `bevel`) turns `e` into a height and
 
 Anti-aliasing comes for free: alpha is `e + 0.5`, clamped, in pixels.
 
+### Jelly shading (`goo-blob`)
+
+The blob goes further, with a candy material worked out per pixel (`src/core/jelly.js`), still in Canvas 2D:
+
+- three lights: a warm key from the top left, a neon rim from behind (it only catches the edges), a soft fill in `--goo-light` from below;
+- a base layer with Lambert diffuse and GGX specular, a clearcoat varnish with Fresnel, a velvet sheen (Charlie distribution) at grazing angles, a touch of thin-film iridescence on the varnish edge;
+- a room around it: brighter above, with a soft box reflected up and to the left;
+- a skin: a tileable map of swirls (domain-warped noise) tints the body along a deep / mid / light ramp and roughens the hollows. The skin moves slower than the goo (heavier goo, slower), so the goo seems to roll;
+- ripples: shaking the goo sways the normals with crossed waves, the damping calms them down;
+- ACES filmic tone mapping, then sRGB.
+
+The finish comes from the material. High surface tension gives a smooth varnish (honey: roughness 0.06, full clearcoat); low surface tension gives a matte velvet (gum: rough, strong sheen, little varnish). The mass sets the size of the swirls.
+
+Everything that depends only on the skin value (albedo, roughness), the view angle (iridescence) or the light (half vectors, Fresnel) goes into tables, and tone mapping plus sRGB is one table indexed by `sqrt(x)`. About 90 ns a pixel. `shading="gel"` brings back the simple gel light.
+
 ### Cost
 
 - The field is evaluated only inside the bounding box of the goo, plus last frame's box to erase it. The bound is exact: past `sqrt(Σ r²)` from every primitive, `f < 1`.
-- Resolution is capped at 1.5× device pixels.
+- Resolution is capped at 1.5× device pixels, and a big blob renders at about 30 000 pixels whatever its size: the shading is smooth, the browser scales it up.
+- A blob that only breathes, with nobody around, renders one frame out of two.
 - Pixels with `f < 0.4` exit early.
 
 A 400 × 400 blob with 8 balls is about 1.3 M primitive evaluations per frame, a few ms on a laptop, and zero once it rests.

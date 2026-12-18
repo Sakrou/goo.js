@@ -457,6 +457,317 @@ var SoftBody = class {
   }
 };
 
+// src/core/texture.js
+var cache2 = /* @__PURE__ */ new Map();
+var textureDefaults = {
+  width: 420,
+  // tile size in CSS px
+  height: 166,
+  scale: 2,
+  // noise cells across the tile: lower = bigger swirls
+  warp: 1.4,
+  // how much the noise bends itself: 0 = plain clouds, 3+ = marbled liquid
+  octaves: 3,
+  relief: 1.1,
+  // bump strength: flat paint ... deep folds
+  shine: 1,
+  // specular streaks
+  seed: 13,
+  low: 0.25,
+  // height under which it is all fold
+  high: 0.85,
+  // height over which it is all crest
+  light: "#FFE6F3",
+  // ridges
+  color: "#FF7DC0",
+  // body
+  deep: "#B0005F"
+  // folds
+};
+function liquidTexture(opts = {}) {
+  const o = { ...textureDefaults, ...opts };
+  const key = JSON.stringify(o);
+  if (!cache2.has(key)) cache2.set(key, new Promise((res) => idle(() => res(render(o)))));
+  return cache2.get(key);
+}
+function idle(fn) {
+  (globalThis.requestIdleCallback || ((f) => setTimeout(f, 1)))(fn, { timeout: 400 });
+}
+function heightField(o, W, H) {
+  const P2 = Math.max(1, Math.round(o.scale));
+  const PY = Math.max(1, Math.round(o.scale * H / W));
+  const perm = new Uint8Array(512);
+  let s = o.seed * 9301 + 49297;
+  for (let i = 0; i < 256; i++) perm[i] = i;
+  for (let i = 255; i > 0; i--) {
+    s = (s * 9301 + 49297) % 233280;
+    const j = Math.floor(s / 233280 * (i + 1));
+    [perm[i], perm[j]] = [perm[j], perm[i]];
+  }
+  for (let i = 0; i < 256; i++) perm[256 + i] = perm[i];
+  const val = new Float32Array(256);
+  for (let i = 0; i < 256; i++) val[i] = perm[i] / 255;
+  const noise = (x, y, px, py) => {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const fx = x - xi, fy = y - yi;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const x0 = (xi % px + px) % px, x1 = (x0 + 1) % px;
+    const y0 = (yi % py + py) % py, y1 = (y0 + 1) % py;
+    const a = val[perm[perm[x0] + y0]], b = val[perm[perm[x1] + y0]];
+    const c = val[perm[perm[x0] + y1]], d = val[perm[perm[x1] + y1]];
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  };
+  const fbm = (x, y) => {
+    let v = 0, amp = 0.5, f = 1, norm2 = 0;
+    for (let i = 0; i < o.octaves; i++) {
+      v += amp * noise(x * f, y * f, P2 * f, PY * f);
+      norm2 += amp;
+      amp *= 0.5;
+      f *= 2;
+    }
+    return v / norm2;
+  };
+  const h = new Float32Array(W * H);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const u = x / W * P2, v = y / H * PY;
+      const qx = fbm(u + 0, v + 0), qy = fbm(u + 5.2, v + 1.3);
+      const rx = fbm(u + o.warp * qx + 1.7, v + o.warp * qy + 9.2);
+      const ry = fbm(u + o.warp * qx + 8.3, v + o.warp * qy + 2.8);
+      h[y * W + x] = fbm(u + o.warp * rx, v + o.warp * ry);
+    }
+  return h;
+}
+var skins = /* @__PURE__ */ new Map();
+function skinMap({ size = 128, scale = 2, warp = 2.2, octaves = 3, seed = 5 } = {}) {
+  const key = [size, scale, warp, octaves, seed].join();
+  if (!skins.has(key)) {
+    const h = heightField({ scale, warp, octaves, seed }, size, size);
+    let lo = 1, hi = 0;
+    for (const v of h) lo = v < lo ? v : lo, hi = v > hi ? v : hi;
+    for (let i = 0; i < h.length; i++) h[i] = (h[i] - lo) / (hi - lo || 1);
+    skins.set(key, { data: h, size });
+  }
+  return skins.get(key);
+}
+function render(o) {
+  const W = Math.round(o.width), H = Math.round(o.height);
+  const h = heightField(o, W, H);
+  const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  const L = hex(o.light), C = hex(o.color), D = hex(o.deep);
+  let lx = -0.5, ly = -0.6, lz = 0.62;
+  const il = 1 / Math.hypot(lx, ly, lz);
+  lx *= il;
+  ly *= il;
+  lz *= il;
+  let hx = lx, hy = ly, hz = lz + 1;
+  const ih = 1 / Math.hypot(hx, hy, hz);
+  hx *= ih;
+  hy *= ih;
+  hz *= ih;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(W, H);
+  const d = img.data;
+  const k = o.relief * W * 0.06;
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const at = (xx, yy) => h[(yy + H) % H * W + (xx + W) % W];
+      const dx = (at(x + 1, y) - at(x - 1, y)) * k, dy = (at(x, y + 1) - at(x, y - 1)) * k;
+      const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const nx = -dx * inv, ny = -dy * inv, nz = inv;
+      const diff = Math.max(0, nx * lx + ny * ly + nz * lz);
+      let sp = Math.max(0, nx * hx + ny * hy + nz * hz);
+      sp = sp ** 28 * o.shine;
+      const hv = h[y * W + x];
+      let ht = (hv - o.low) / (o.high - o.low);
+      ht = ht < 0 ? 0 : ht > 1 ? 1 : ht * ht * (3 - 2 * ht);
+      const t = Math.min(1, (0.35 + 0.65 * ht) * (0.45 + diff * 0.75));
+      let r = D[0] + (C[0] - D[0]) * t, g = D[1] + (C[1] - D[1]) * t, b = D[2] + (C[2] - D[2]) * t;
+      const rim = (1 - nz) * 0.5;
+      r += (L[0] - r) * rim;
+      g += (L[1] - g) * rim;
+      b += (L[2] - b) * rim;
+      r += (255 - r) * sp;
+      g += (255 - g) * sp;
+      b += (255 - b) * sp;
+      const i = (y * W + x) * 4;
+      d[i] = r;
+      d[i + 1] = g;
+      d[i + 2] = b;
+      d[i + 3] = 255;
+    }
+  ctx.putImageData(img, 0, 0);
+  return new Promise((res) => canvas.toBlob((bl) => res(URL.createObjectURL(bl)), "image/png"));
+}
+
+// src/core/jelly.js
+var toLin = (c) => {
+  c /= 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+};
+var lin3 = (c) => [toLin(c[0]), toLin(c[1]), toLin(c[2])];
+var norm = (x, y, z) => {
+  const l = Math.hypot(x, y, z);
+  return [x / l, y / l, z / l];
+};
+var TOP = 8;
+var TN = 4096;
+var TONE = new Uint8ClampedArray(TN);
+for (let i = 0; i < TN; i++) {
+  const x = (i / (TN - 1)) ** 2 * TOP;
+  let v = x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14);
+  v = v < 0 ? 0 : v > 1 ? 1 : v;
+  TONE[i] = 255 * (v <= 31308e-7 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055) + 0.5;
+}
+var TK = (TN - 1) / Math.sqrt(TOP);
+var tone = (x) => x <= 0 ? TONE[0] : x >= TOP ? TONE[TN - 1] : TONE[Math.sqrt(x) * TK | 0];
+var sstep = (a, b, x) => {
+  const t = x <= a ? 0 : x >= b ? 1 : (x - a) / (b - a);
+  return t * t * (3 - 2 * t);
+};
+var jellyDefaults = {
+  rough: 0.2,
+  // base roughness
+  clear: 1,
+  // clearcoat strength
+  sheen: 0.7,
+  iri: 0.22,
+  // iridescence
+  skin: 0.5,
+  // how much the swirl ramp tints the body
+  size: 60,
+  // swirl size, CSS px
+  x: 0,
+  // skin offset, CSS px
+  y: 0,
+  wobble: 0,
+  // surface ripples, 0..1
+  t: 0,
+  // time, s
+  r: 40
+  // ripple scale, CSS px
+};
+function jelly(pal, o, scale, light) {
+  o = { ...jellyDefaults, ...o };
+  const C = lin3(pal.color), Lt = lin3(pal.light), Dp = lin3(pal.deep);
+  const Dk = [Dp[0] * 0.3, Dp[1] * 0.3, Dp[2] * 0.3];
+  const lean = light || [0, 0];
+  const K = norm(-3 + lean[0] * 3, -4 + lean[1] * 3, 4), KI = [2.2, 2.07, 2.12];
+  const R = norm(3.5, -1.5, -4), RI = [C[0] * 5, C[1] * 5, C[2] * 5];
+  const F = norm(2, 3, 3), FI = [Lt[0] * 0.8, Lt[1] * 0.8, Lt[2] * 0.8];
+  const lights = [[K, KI], [R, RI], [F, FI]].map(([L, I]) => {
+    const H = norm(L[0], L[1], L[2] + 1);
+    const f = 1 - H[2], f2 = f * f;
+    return { L, I, H, fr: 0.036 + 0.964 * f2 * f2 * f };
+  });
+  const KH = lights[0].H;
+  const WIN = norm(-0.55 + lean[0] * 0.4, -0.75 + lean[1] * 0.4, 0.45);
+  const map = skinMap(), MS = map.size, M = map.data;
+  const tex = MS / 2 / (o.size * scale);
+  const ox = o.x * scale, oy = o.y * scale;
+  const wk = 5 / (o.r * scale), wt = o.t, wa = o.wobble * 0.55;
+  const sheenN = (2 + 8.16) / (2 * Math.PI) * 0.35 * o.sheen;
+  const clear = o.clear, skin = o.skin, iri = o.iri, rough0 = o.rough;
+  const ccA2 = 0.0225 * 0.0225, ccK = 0.25 * 0.04 * clear * 2.2;
+  const out = [0, 0, 0];
+  const RAMP = new Float32Array(1024);
+  for (let i = 0; i < 256; i++) {
+    const lum = i / 255;
+    const k1 = sstep(0.05, 0.35, lum), k2 = sstep(0.45, 0.9, lum);
+    for (let c = 0; c < 3; c++) {
+      let v = Dk[c] + (Dp[c] - Dk[c]) * k1;
+      v += (Lt[c] - v) * k2;
+      RAMP[i * 4 + c] = C[c] + (v - C[c]) * skin;
+    }
+    const r = rough0 + (0.35 - lum) * 0.22;
+    RAMP[i * 4 + 3] = r < 0.06 ? 0.06 : r > 0.6 ? 0.6 : r;
+  }
+  const IRI = new Float32Array(768);
+  for (let i = 0; i < 256; i++) {
+    const ph = i / 255 * 10.05;
+    IRI[i] = 1 + o.iri * Math.cos(ph);
+    IRI[256 + i] = 1 + o.iri * Math.cos(ph - 2.1);
+    IRI[512 + i] = 1 + o.iri * Math.cos(ph - 4.2);
+  }
+  function shade(X, Y, nx, ny, nz) {
+    let u = (X - ox) * tex, v = (Y - oy) * tex;
+    u -= Math.floor(u / MS) * MS;
+    v -= Math.floor(v / MS) * MS;
+    const iu = u | 0, iv = v | 0, fu = u - iu, fv = v - iv;
+    const iu1 = iu + 1 === MS ? 0 : iu + 1, iv1 = iv + 1 === MS ? 0 : iv + 1;
+    const a = M[iv * MS + iu], b = M[iv * MS + iu1], c = M[iv1 * MS + iu], d = M[iv1 * MS + iu1];
+    const lum = 0.12 + 0.55 * (a + (b - a) * fu + (c - a) * fv + (a - b - c + d) * fu * fv);
+    if (wa > 0.01) {
+      const sx = Math.sin(X * wk + wt * 7) * Math.sin(Y * wk * 0.9 - wt * 6.1);
+      const sy = Math.sin(X * wk * 1.7 - wt * 9) * Math.sin(Y * wk * 1.5 + wt * 8.3);
+      const k = wa * (1 - nz * 0.5);
+      nx += sx * k;
+      ny += sy * k;
+      const il = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+      nx *= il;
+      ny *= il;
+      nz *= il;
+    }
+    const li4 = (lum * 255 | 0) * 4;
+    const ar = RAMP[li4], ag = RAMP[li4 + 1], ab = RAMP[li4 + 2], rough = RAMP[li4 + 3];
+    const al = rough * rough, a2 = al * al, kv = al * 0.5;
+    const nv = nz < 1e-3 ? 1e-3 : nz;
+    const q = 1 - nv, q2 = q * q, fv5 = q2 * q2 * q;
+    const ccF = (0.04 + 0.96 * fv5) * clear;
+    const ed = (0.25 + 0.75 * sstep(-0.3, 1, -ny)) * 0.55;
+    let r = ar * ed, g = ag * ed, bl = ab * ed;
+    const rx = 2 * nz * nx, ry = 2 * nz * ny, rz = 2 * nz * nz - 1;
+    const envR = 0.25 + 0.75 * sstep(-0.3, 1, -ry);
+    const win = sstep(0.82, 0.96, rx * WIN[0] + ry * WIN[1] + rz * WIN[2]);
+    const fEnv = 0.04 + (Math.max(1 - rough, 0.04) - 0.04) * fv5;
+    const es = fEnv * (envR * 0.85 * (1 - rough * 0.7) + win * 2 * (1 - rough));
+    r += es;
+    g += es;
+    bl += es;
+    const gv = nv * (1 - kv) + kv;
+    for (let i = 0; i < 3; i++) {
+      const li = lights[i], L = li.L, H = li.H, I = li.I;
+      const nl = nx * L[0] + ny * L[1] + nz * L[2];
+      if (nl <= 0) continue;
+      let nh = nx * H[0] + ny * H[1] + nz * H[2];
+      nh = nh < 0 ? 0 : nh;
+      const dd = nh * nh * (a2 - 1) + 1;
+      const spec = a2 / (Math.PI * dd * dd) * li.fr * nl / (4 * (nl * (1 - kv) + kv) * gv);
+      const s2 = 1 - nh * nh, s4 = s2 * s2;
+      const sh = sheenN * s4 * s4 * nl / (4 * (nl + nv - nl * nv));
+      const dif = nl * 0.3183;
+      r += (ar * dif + spec + sh * Lt[0]) * I[0];
+      g += (ag * dif + spec + sh * Lt[1]) * I[1];
+      bl += (ab * dif + spec + sh * Lt[2]) * I[2];
+    }
+    const ccA = 1 - ccF;
+    r *= ccA;
+    g *= ccA;
+    bl *= ccA;
+    let cc = ccF * (envR * 0.6 + win * 3.2);
+    const knl = nx * K[0] + ny * K[1] + nz * K[2];
+    if (knl > 0) {
+      const nh = nx * KH[0] + ny * KH[1] + nz * KH[2];
+      if (nh > 0.9) {
+        const dd = nh * nh * (ccA2 - 1) + 1;
+        cc += Math.min(60, ccA2 / (Math.PI * dd * dd)) * ccK * knl;
+      }
+    }
+    const ii = nv * 255 | 0;
+    r += cc * IRI[ii];
+    g += cc * IRI[256 + ii];
+    bl += cc * IRI[512 + ii];
+    out[0] = tone(r);
+    out[1] = tone(g);
+    out[2] = tone(bl);
+    return out;
+  }
+  return shade;
+}
+
 // src/core/field.js
 var LX = -0.45;
 var LY = -0.62;
@@ -556,6 +867,7 @@ var Field = class {
     const FR = Dp[0] + (C[0] - Dp[0]) * fk, FG = Dp[1] + (C[1] - Dp[1]) * fk, FB = Dp[2] + (C[2] - Dp[2]) * fk;
     const flat = shade ? [FR + (255 - FR) * fs, FG + (255 - FG) * fs, FB + (255 - FB) * fs] : [C[0], C[1], C[2]];
     const flatA = opacity * 255;
+    const J = shade && opts.jelly ? jelly(pal, opts.jelly, s, opts.light) : null;
     const TS = 8;
     const act = this.act && this.act.length >= live ? this.act : this.act = new Int32Array(Math.max(16, live));
     const cx0 = cur ? cur[0] : 0, cy0 = cur ? cur[1] : 0, cx1 = cur ? cur[2] : 0, cy1 = cur ? cur[3] : 0;
@@ -593,7 +905,18 @@ var Field = class {
           for (let y = ty; y < ty1; y++) for (let i = (y * W + tx) * 4 + 3, e = (y * W + tx1) * 4; i < e; i += 4) d[i] = 0;
           continue;
         }
-        if (lo >= 3.5 || !shade && lo >= 1.2) {
+        if (J && lo >= 3.5) {
+          for (let y = ty; y < ty1; y++)
+            for (let x = tx, i = (y * W + tx) * 4; x < tx1; x++, i += 4) {
+              const c = J(x + 0.5, y + 0.5, 0, 0, 1);
+              d[i] = c[0];
+              d[i + 1] = c[1];
+              d[i + 2] = c[2];
+              d[i + 3] = flatA;
+            }
+          continue;
+        }
+        if (!J && (lo >= 3.5 || !shade && lo >= 1.2)) {
           for (let y = ty; y < ty1; y++)
             for (let i = (y * W + tx) * 4, e = (y * W + tx1) * 4; i < e; i += 4) {
               d[i] = flat[0];
@@ -647,6 +970,14 @@ var Field = class {
             let t = e / B;
             const tf = (f - 1) * 0.4;
             if (tf > t) t = tf;
+            if (t >= 1 && J) {
+              const c = J(X, Y, 0, 0, 1);
+              d[i] = c[0];
+              d[i + 1] = c[1];
+              d[i + 2] = c[2];
+              d[i + 3] = a * flatA;
+              continue;
+            }
             if (t >= 1) {
               d[i] = flat[0];
               d[i + 1] = flat[1];
@@ -663,6 +994,14 @@ var Field = class {
             nx *= inv;
             ny *= inv;
             const nz = inv;
+            if (J) {
+              const c = J(X, Y, nx, ny, nz);
+              d[i] = c[0];
+              d[i + 1] = c[1];
+              d[i + 2] = c[2];
+              d[i + 3] = a * flatA;
+              continue;
+            }
             let diff = nx * lx + ny * ly + nz * lz;
             diff = diff < 0 ? 0 : diff;
             let nh = nx * hx + ny * hy + nz * hz;
@@ -1438,7 +1777,7 @@ define("goo-toggle", GooToggle);
 
 // src/components/blob.js
 var GooBlob = class extends GooElement {
-  static attrs = ["count", "idle"];
+  static attrs = ["count", "idle", "shading"];
   setup() {
     this.root.innerHTML = `<style>
 :host{position:relative;display:block;width:320px;height:320px;touch-action:none;cursor:grab;-webkit-tap-highlight-color:transparent}
@@ -1532,7 +1871,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     this.h = h;
     const R = this.R = Math.min(w, h) * 0.3;
     this.P = Math.ceil(Math.min(w, h) * 0.5);
-    this.field.quality = Math.min(1, Math.sqrt(7e4 / (w * h)) / Math.min(globalThis.devicePixelRatio || 1, 1.5));
+    this.field.quality = Math.min(1, Math.sqrt(3e4 / (w * h)) / Math.min(globalThis.devicePixelRatio || 1, 1.5));
     const PB2 = this.P + Math.ceil(R * 1.4);
     this.field.resize(w + this.P * 2, h + this.P + PB2);
     this.field.canvas.style.left = this.field.canvas.style.top = -this.P + "px";
@@ -1591,6 +1930,10 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     this.probe.s.step(dt, m, m.tension * 3, m.damping * 1.5);
     this.probe.r.target = p.in && !this.grab ? R * 0.34 * near * Math.min(1.4, m.stick) : 0;
     this.probe.r.step(dt, m, m.tension, m.damping);
+    let sp = Math.hypot(this.probe.s.vx, this.probe.s.vy) * 0.5;
+    for (const b of this.balls) sp = Math.max(sp, Math.hypot(b.s.vx, b.s.vy));
+    const wt = prefersReducedMotion() ? 0 : Math.min(1, sp / 700);
+    this.wob = (this.wob || 0) + (wt - (this.wob || 0)) * Math.min(1, dt * (wt > (this.wob || 0) ? 10 : m.damping * 0.2));
     this.drips.auto = this.hasAttribute("idle") && !prefersReducedMotion();
     this.drips.step(dt, this.anchor());
   }
@@ -1603,7 +1946,26 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     this.drips.prims(prims, P2, P2);
     const p = this.ptr;
     const light = p.in ? [(p.x / this.w - 0.5) * 1.2, (p.y / this.h - 0.5) * 1.2] : null;
-    this.field.draw(prims, this.pal, { bevel: this.R * 0.45, light });
+    if (this.getAttribute("shading") === "gel") return this.field.draw(prims, this.pal, { bevel: this.R * 0.45, light });
+    const m = this.mat, sf = m.surface;
+    let cx = 0, cy = 0;
+    for (const b of this.balls) cx += b.s.x, cy += b.s.y;
+    cx /= this.balls.length;
+    cy /= this.balls.length;
+    const roll = Math.min(0.85, Math.max(0.3, 1 - 0.45 / m.mass));
+    const jelly2 = {
+      rough: Math.min(0.55, Math.max(0.06, 0.62 - sf * 0.54)),
+      sheen: Math.min(1, Math.max(0.15, 1.25 - sf * 1.05)),
+      clear: Math.min(1, 0.1 + sf * sf),
+      size: this.R * (0.5 + 0.35 * m.mass),
+      // thick goo, wide lazy swirls
+      x: cx * roll + Math.sin(this.t * 0.11) * this.R * 0.3,
+      y: cy * roll + Math.cos(this.t * 0.07) * this.R * 0.3,
+      wobble: this.wob || 0,
+      t: this.t,
+      r: this.R
+    };
+    this.field.draw(prims, this.pal, { bevel: this.R * 0.8, light, jelly: jelly2 });
   }
   settled() {
     if (this.hasAttribute("idle") || this.grab) return false;
@@ -1708,136 +2070,6 @@ var GooCard = class extends GooElement {
   }
 };
 define("goo-card", GooCard);
-
-// src/core/texture.js
-var cache2 = /* @__PURE__ */ new Map();
-var textureDefaults = {
-  width: 420,
-  // tile size in CSS px
-  height: 166,
-  scale: 2,
-  // noise cells across the tile: lower = bigger swirls
-  warp: 1.4,
-  // how much the noise bends itself: 0 = plain clouds, 3+ = marbled liquid
-  octaves: 3,
-  relief: 1.1,
-  // bump strength: flat paint ... deep folds
-  shine: 1,
-  // specular streaks
-  seed: 13,
-  low: 0.25,
-  // height under which it is all fold
-  high: 0.85,
-  // height over which it is all crest
-  light: "#FFE6F3",
-  // ridges
-  color: "#FF7DC0",
-  // body
-  deep: "#B0005F"
-  // folds
-};
-function liquidTexture(opts = {}) {
-  const o = { ...textureDefaults, ...opts };
-  const key = JSON.stringify(o);
-  if (!cache2.has(key)) cache2.set(key, new Promise((res) => idle(() => res(render(o)))));
-  return cache2.get(key);
-}
-function idle(fn) {
-  (globalThis.requestIdleCallback || ((f) => setTimeout(f, 1)))(fn, { timeout: 400 });
-}
-function render(o) {
-  const W = Math.round(o.width), H = Math.round(o.height);
-  const P2 = Math.max(1, Math.round(o.scale));
-  const PY = Math.max(1, Math.round(o.scale * o.height / o.width));
-  const perm = new Uint8Array(512);
-  let s = o.seed * 9301 + 49297;
-  for (let i = 0; i < 256; i++) perm[i] = i;
-  for (let i = 255; i > 0; i--) {
-    s = (s * 9301 + 49297) % 233280;
-    const j = Math.floor(s / 233280 * (i + 1));
-    [perm[i], perm[j]] = [perm[j], perm[i]];
-  }
-  for (let i = 0; i < 256; i++) perm[256 + i] = perm[i];
-  const val = new Float32Array(256);
-  for (let i = 0; i < 256; i++) val[i] = perm[i] / 255;
-  const noise = (x, y, px, py) => {
-    const xi = Math.floor(x), yi = Math.floor(y);
-    const fx = x - xi, fy = y - yi;
-    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
-    const x0 = (xi % px + px) % px, x1 = (x0 + 1) % px;
-    const y0 = (yi % py + py) % py, y1 = (y0 + 1) % py;
-    const a = val[perm[perm[x0] + y0]], b = val[perm[perm[x1] + y0]];
-    const c = val[perm[perm[x0] + y1]], d2 = val[perm[perm[x1] + y1]];
-    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d2) * ux * uy;
-  };
-  const fbm = (x, y) => {
-    let v = 0, amp = 0.5, f = 1, norm = 0;
-    for (let i = 0; i < o.octaves; i++) {
-      v += amp * noise(x * f, y * f, P2 * f, PY * f);
-      norm += amp;
-      amp *= 0.5;
-      f *= 2;
-    }
-    return v / norm;
-  };
-  const h = new Float32Array(W * H);
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) {
-      const u = x / W * P2, v = y / H * PY;
-      const qx = fbm(u + 0, v + 0), qy = fbm(u + 5.2, v + 1.3);
-      const rx = fbm(u + o.warp * qx + 1.7, v + o.warp * qy + 9.2);
-      const ry = fbm(u + o.warp * qx + 8.3, v + o.warp * qy + 2.8);
-      h[y * W + x] = fbm(u + o.warp * rx, v + o.warp * ry);
-    }
-  const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
-  const L = hex(o.light), C = hex(o.color), D = hex(o.deep);
-  let lx = -0.5, ly = -0.6, lz = 0.62;
-  const il = 1 / Math.hypot(lx, ly, lz);
-  lx *= il;
-  ly *= il;
-  lz *= il;
-  let hx = lx, hy = ly, hz = lz + 1;
-  const ih = 1 / Math.hypot(hx, hy, hz);
-  hx *= ih;
-  hy *= ih;
-  hz *= ih;
-  const canvas = document.createElement("canvas");
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext("2d");
-  const img = ctx.createImageData(W, H);
-  const d = img.data;
-  const k = o.relief * W * 0.06;
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) {
-      const at = (xx, yy) => h[(yy + H) % H * W + (xx + W) % W];
-      const dx = (at(x + 1, y) - at(x - 1, y)) * k, dy = (at(x, y + 1) - at(x, y - 1)) * k;
-      const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
-      const nx = -dx * inv, ny = -dy * inv, nz = inv;
-      const diff = Math.max(0, nx * lx + ny * ly + nz * lz);
-      let sp = Math.max(0, nx * hx + ny * hy + nz * hz);
-      sp = sp ** 28 * o.shine;
-      const hv = h[y * W + x];
-      let ht = (hv - o.low) / (o.high - o.low);
-      ht = ht < 0 ? 0 : ht > 1 ? 1 : ht * ht * (3 - 2 * ht);
-      const t = Math.min(1, (0.35 + 0.65 * ht) * (0.45 + diff * 0.75));
-      let r = D[0] + (C[0] - D[0]) * t, g = D[1] + (C[1] - D[1]) * t, b = D[2] + (C[2] - D[2]) * t;
-      const rim = (1 - nz) * 0.5;
-      r += (L[0] - r) * rim;
-      g += (L[1] - g) * rim;
-      b += (L[2] - b) * rim;
-      r += (255 - r) * sp;
-      g += (255 - g) * sp;
-      b += (255 - b) * sp;
-      const i = (y * W + x) * 4;
-      d[i] = r;
-      d[i + 1] = g;
-      d[i + 2] = b;
-      d[i + 3] = 255;
-    }
-  ctx.putImageData(img, 0, 0);
-  return new Promise((res) => canvas.toBlob((bl) => res(URL.createObjectURL(bl)), "image/png"));
-}
 
 // src/components/nav.js
 var rnd2 = (a, b) => a + Math.random() * (b - a);

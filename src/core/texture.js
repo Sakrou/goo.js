@@ -35,10 +35,10 @@ function idle(fn) {
   (globalThis.requestIdleCallback || ((f) => setTimeout(f, 1)))(fn, { timeout: 400 });
 }
 
-function render(o) {
-  const W = Math.round(o.width), H = Math.round(o.height);
+// Tileable height field (0..1): domain-warped fractal noise, noise fed its own output twice.
+export function heightField(o, W, H) {
   const P = Math.max(1, Math.round(o.scale)); // lattice period across x
-  const PY = Math.max(1, Math.round((o.scale * o.height) / o.width));
+  const PY = Math.max(1, Math.round((o.scale * H) / W));
   const perm = new Uint8Array(512);
   let s = o.seed * 9301 + 49297;
   for (let i = 0; i < 256; i++) perm[i] = i;
@@ -73,7 +73,6 @@ function render(o) {
     return v / norm;
   };
 
-  // Height field, domain-warped twice.
   const h = new Float32Array(W * H);
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
@@ -83,6 +82,29 @@ function render(o) {
       const ry = fbm(u + o.warp * qx + 8.3, v + o.warp * qy + 2.8);
       h[y * W + x] = fbm(u + o.warp * rx, v + o.warp * ry);
     }
+  return h;
+}
+
+const skins = new Map();
+/**
+ * Skin for the jelly shading: a square tileable map of swirls, stretched to 0..1.
+ * Sync and cached (about 20 ms the first time).
+ */
+export function skinMap({ size = 128, scale = 2, warp = 2.2, octaves = 3, seed = 5 } = {}) {
+  const key = [size, scale, warp, octaves, seed].join();
+  if (!skins.has(key)) {
+    const h = heightField({ scale, warp, octaves, seed }, size, size);
+    let lo = 1, hi = 0;
+    for (const v of h) (lo = v < lo ? v : lo), (hi = v > hi ? v : hi);
+    for (let i = 0; i < h.length; i++) h[i] = (h[i] - lo) / (hi - lo || 1);
+    skins.set(key, { data: h, size });
+  }
+  return skins.get(key);
+}
+
+function render(o) {
+  const W = Math.round(o.width), H = Math.round(o.height);
+  const h = heightField(o, W, H);
 
   const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
   const L = hex(o.light), C = hex(o.color), D = hex(o.deep);

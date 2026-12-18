@@ -24,7 +24,7 @@
 
 Most "gooey" effects are a blur filter and a keyframe. They look the same every time and they do not react to you.
 
-goo.js runs a small physics simulation for every element. A button is a ring of 56 point masses held by springs and surface tension. A slider handle is a drop on a spring with a droplet trailing behind. A blob is a field of metaballs, lit per pixel like glossy gel. They swell toward your pointer, get dragged by it, squash when pressed, stretch, neck, drip and snap back.
+goo.js runs a small physics simulation for every element. A button is a ring of 56 point masses held by springs and surface tension. A slider handle is a drop on a spring with a droplet trailing behind. A blob is a field of metaballs, lit per pixel like a varnished candy: three lights, clearcoat, velvet sheen, swirls that roll as it moves. They swell toward your pointer, get dragged by it, squash when pressed, stretch, neck, drip and snap back.
 
 Everything sleeps the moment it comes to rest, except the nav drop, which breathes like a real one (`still` turns that off).
 
@@ -76,7 +76,7 @@ Theme it with four CSS variables:
 | <img src="assets/previews/nav.gif" width="360" alt="goo-nav"> | **`<goo-nav>`**<br>Wrap your links. A living drop of liquid chrome: it stretches with speed, grows a snout, trembles when it stops, drags a trail of droplets and drips. It starts from where the last page left it. The texture is generated, every parameter is yours (`liquidTexture()`). |
 | <img src="assets/previews/cursor.gif" width="360" alt="goo-cursor"> | **`<goo-cursor>`**<br>A chain of metaballs on springs. Stretches with speed, leans toward anything clickable, squashes on click. Off on touch screens. |
 | <img src="assets/previews/transition.gif" width="360" alt="goo transition"> | **`transition()`**<br>Viscous columns pour over the screen under gravity, you swap the content while covered, the goo slides off. `transition.links()` does it between pages. |
-| <img src="assets/previews/blob.gif" width="360" alt="goo-blob"> | **`<goo-blob>`**<br>Metaballs with real 3D shading. Reaches for the pointer. Grab a piece and pull: it necks and snaps. Tap to splash. |
+| <img src="assets/previews/blob.gif" width="360" alt="goo-blob"> | **`<goo-blob>`**<br>Metaballs with a real candy material: varnish, sheen, rolling swirls, ripples when shaken. Honey shines, gum is matte. Reaches for the pointer. Grab a piece and pull: it necks and snaps. Tap to splash. |
 
 ## Materials
 

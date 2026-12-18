@@ -11,7 +11,7 @@ import { Drips } from '../core/drips.js';
 import { prefersReducedMotion } from '../core/materials.js';
 
 export class GooBlob extends GooElement {
-  static attrs = ['count', 'idle'];
+  static attrs = ['count', 'idle', 'shading'];
 
   setup() {
     this.root.innerHTML = `<style>
@@ -118,7 +118,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     this.P = Math.ceil(Math.min(w, h) * 0.5);
     // Big blobs render at a lower resolution: the shading is smooth anyway, and it keeps
     // a hero-sized blob under ~4 ms a frame.
-    this.field.quality = Math.min(1, Math.sqrt(70000 / (w * h)) / Math.min(globalThis.devicePixelRatio || 1, 1.5));
+    this.field.quality = Math.min(1, Math.sqrt(30000 / (w * h)) / Math.min(globalThis.devicePixelRatio || 1, 1.5));
     const PB = this.P + Math.ceil(R * 1.4);
     this.field.resize(w + this.P * 2, h + this.P + PB);
     this.field.canvas.style.left = this.field.canvas.style.top = -this.P + 'px';
@@ -182,6 +182,11 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     this.probe.s.step(dt, m, m.tension * 3, m.damping * 1.5);
     this.probe.r.target = p.in && !this.grab ? R * 0.34 * near * Math.min(1.4, m.stick) : 0;
     this.probe.r.step(dt, m, m.tension, m.damping);
+    // Shaken goo ripples: fast pieces stir the surface, the material calms it down.
+    let sp = Math.hypot(this.probe.s.vx, this.probe.s.vy) * 0.5;
+    for (const b of this.balls) sp = Math.max(sp, Math.hypot(b.s.vx, b.s.vy));
+    const wt = prefersReducedMotion() ? 0 : Math.min(1, sp / 700);
+    this.wob = (this.wob || 0) + (wt - (this.wob || 0)) * Math.min(1, dt * (wt > (this.wob || 0) ? 10 : m.damping * 0.2));
     this.drips.auto = this.hasAttribute('idle') && !prefersReducedMotion();
     this.drips.step(dt, this.anchor());
   }
@@ -196,7 +201,27 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     this.drips.prims(prims, P, P);
     const p = this.ptr;
     const light = p.in ? [(p.x / this.w - 0.5) * 1.2, (p.y / this.h - 0.5) * 1.2] : null;
-    this.field.draw(prims, this.pal, { bevel: this.R * 0.45, light });
+    if (this.getAttribute('shading') === 'gel') return this.field.draw(prims, this.pal, { bevel: this.R * 0.45, light });
+    // Jelly: the candy material, tuned by the goo. High surface tension = smooth varnish
+    // (honey), low = matte velvet (gum). Heavy goo rolls its skin slower.
+    const m = this.mat, sf = m.surface;
+    let cx = 0, cy = 0;
+    for (const b of this.balls) (cx += b.s.x), (cy += b.s.y);
+    cx /= this.balls.length;
+    cy /= this.balls.length;
+    const roll = Math.min(0.85, Math.max(0.3, 1 - 0.45 / m.mass));
+    const jelly = {
+      rough: Math.min(0.55, Math.max(0.06, 0.62 - sf * 0.54)),
+      sheen: Math.min(1, Math.max(0.15, 1.25 - sf * 1.05)),
+      clear: Math.min(1, 0.1 + sf * sf),
+      size: this.R * (0.5 + 0.35 * m.mass), // thick goo, wide lazy swirls
+      x: cx * roll + Math.sin(this.t * 0.11) * this.R * 0.3,
+      y: cy * roll + Math.cos(this.t * 0.07) * this.R * 0.3,
+      wobble: this.wob || 0,
+      t: this.t,
+      r: this.R,
+    };
+    this.field.draw(prims, this.pal, { bevel: this.R * 0.8, light, jelly });
   }
 
   settled() {
