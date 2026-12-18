@@ -30,7 +30,7 @@ export class Drips {
     const s = this.scale;
     this.list.push({
       u, x: A.cx + u * A.w * 0.8, vx: 0, L: 0, vL: 0, y: A.bottom, vy: 0,
-      r: 2 * s, rMax: rnd(5.5, 8) * s, fall: false, neckL: 0, a: 1,
+      r: 2 * s, rMax: rnd(5.5, 8) * s, fall: false, neckL: 0, a: 1, age: 0,
     });
   }
 
@@ -46,6 +46,7 @@ export class Drips {
     }
     for (let i = this.list.length - 1; i >= 0; i--) {
       const d = this.list[i];
+      d.age += dt;
       if (!d.fall) {
         if (!A) {
           d.fall = true;
@@ -68,6 +69,7 @@ export class Drips {
           d.vy = Math.max(d.vL, 20);
           d.vx = d.vx * 0.6 + (A.vx || 0) * 0.15;
           d.neckL = d.L;
+          d.nx2 = d.x; // the neck keeps its foot where it let go, and retracts from there
         }
       } else {
         d.vy += 1500 * dt;
@@ -85,14 +87,18 @@ export class Drips {
   /** Push metaball primitives (drop + neck) into out, offset by (ox, oy). */
   prims(out, ox = 0, oy = 0) {
     for (const d of this.list) {
+      // Weights fade every shape in and out: nothing pops into or out of the goo.
       const r = d.r * (d.fall ? 0.35 + 0.65 * d.a : 1);
-      if (r < 0.3) continue;
-      out.push({ x: d.x + ox, y: d.y + oy, r });
+      const w = Math.min(1, d.age / 0.3) * (d.fall ? d.a * d.a : 1);
+      if (r < 0.3 || w < 0.005) continue;
+      out.push({ x: d.x + ox, y: d.y + oy, r, w });
       // The neck: thin when the drop hangs far, it pulls back into the edge after the fall.
       const len = d.fall ? d.neckL : d.L;
       const nr = Math.max(1, d.r * 0.75 * (1 - len / (26 * this.scale)));
       const nx = d.ax ?? d.x, top = d.top ?? d.y;
-      if (len > 0.5) out.push({ x: nx + ox, y: top - 3 * this.scale + oy, x2: (d.fall ? nx : d.x) + ox, y2: top + len + oy, r: nr });
+      const nw = Math.min(1, len / (4 * this.scale)) * Math.min(1, d.age / 0.3);
+      if (len > 0.2 && nw > 0.005)
+        out.push({ x: nx + ox, y: top - 3 * this.scale + oy, x2: (d.fall ? d.nx2 ?? nx : d.x) + ox, y2: top + len + oy, r: nr, w: nw * nw * (3 - 2 * nw) });
     }
     return out;
   }

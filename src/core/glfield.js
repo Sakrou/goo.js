@@ -18,7 +18,7 @@ const VS = `attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
 
 const FS = `precision highp float;
 uniform vec2 uRes; uniform float uDpr; uniform int uN;
-uniform vec4 uP[${MAX}]; uniform float uR[${MAX}];
+uniform vec4 uP[${MAX}]; uniform float uR[${MAX}]; uniform float uW[${MAX}];
 uniform float uK, uT, uWob, uSize, uZ;
 uniform vec3 uC, uL, uD, uK1, uWin;
 uniform vec4 uMat; // rough, clear, sheen, skin
@@ -36,7 +36,7 @@ float sdCap(vec3 p, vec4 s, float r){
 float body(vec3 p){
   float s = 0.;
   for (int i = 0; i < ${MAX}; i++) { if (i >= uN) break;
-    s += exp(-sdCap(p, uP[i], uR[i]) / uK);
+    s += uW[i] * exp(-sdCap(p, uP[i], uR[i]) / uK);
   }
   return -uK * log(max(s, 1e-30));
 }
@@ -68,7 +68,7 @@ void main(){
   for (int i = 0; i < ${MAX}; i++) { if (i >= uN) break;
     vec2 pa = xy - uP[i].xy, ba = uP[i].zw - uP[i].xy;
     float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
-    near = min(near, length(pa - ba * h) - uR[i]);
+    if (uW[i] > .01) near = min(near, length(pa - ba * h) - uR[i]);
   }
   if (near > uK * 3. + uRipple * .05 + 4.) discard;
   float d0 = map(vec3(xy, 0.));
@@ -192,7 +192,7 @@ export class GLField {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.u = {};
-    for (const n of ['uRes', 'uDpr', 'uN', 'uP', 'uR', 'uK', 'uT', 'uWob', 'uSize', 'uZ', 'uC', 'uL', 'uD', 'uK1', 'uWin', 'uMat', 'uCen', 'uRot', 'uSkin', 'uRipple'])
+    for (const n of ['uRes', 'uDpr', 'uN', 'uP', 'uR', 'uW', 'uK', 'uT', 'uWob', 'uSize', 'uZ', 'uC', 'uL', 'uD', 'uK1', 'uWin', 'uMat', 'uCen', 'uRot', 'uSkin', 'uRipple'])
       this.u[n] = gl.getUniformLocation(p, n);
     // Swirl skin as a repeating luminance texture.
     const m = skinMap({ size: 256 });
@@ -209,6 +209,7 @@ export class GLField {
     gl.uniform1i(this.u.uSkin, 0);
     this.P = new Float32Array(MAX * 4);
     this.R = new Float32Array(MAX);
+    this.W = new Float32Array(MAX);
     gl.clearColor(0, 0, 0, 0);
     canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
   }
@@ -230,18 +231,20 @@ export class GLField {
   }
 
   /**
-   * prims: [{ x, y, r }] or capsules [{ x, y, x2, y2, r }], CSS px.
+   * prims: [{ x, y, r, w }] or capsules [{ x, y, x2, y2, r, w }], CSS px. w (0..1, default 1)
+   * is the weight in the blend: fade it to make a shape appear or vanish smoothly.
    * opts.jelly: { rough, clear, sheen, skin, size, wobble, t, r (ripple scale), blend,
    *               cx, cy (center), roll: [ax, ay] (skin rotation, rad) }; opts.light: [x, y] lean.
    */
   draw(prims, pal, opts = {}) {
-    const gl = this.gl, u = this.u, P = this.P, R = this.R, j = opts.jelly || {};
+    const gl = this.gl, u = this.u, P = this.P, R = this.R, Wt = this.W, j = opts.jelly || {};
     if (gl.isContextLost()) return;
     let n = 0, top = 0;
     for (const p of prims) {
       if (n >= MAX || !(p.r > 0.2)) continue;
       P[n * 4] = p.x; P[n * 4 + 1] = p.y; P[n * 4 + 2] = p.x2 ?? p.x; P[n * 4 + 3] = p.y2 ?? p.y;
       R[n] = p.r;
+      Wt[n] = p.w ?? 1; // 0..1: fade a shape in or out of the goo without a pop
       top = Math.max(top, p.r);
       n++;
     }
@@ -260,6 +263,7 @@ export class GLField {
     gl.uniform1i(u.uN, n);
     gl.uniform4fv(u.uP, P);
     gl.uniform1fv(u.uR, R);
+    gl.uniform1fv(u.uW, Wt);
     gl.uniform1f(u.uK, blend);
     gl.uniform1f(u.uT, j.t || 0);
     gl.uniform1f(u.uWob, j.wobble || 0);

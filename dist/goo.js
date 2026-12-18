@@ -1077,7 +1077,8 @@ var Drips = class {
       rMax: rnd(5.5, 8) * s,
       fall: false,
       neckL: 0,
-      a: 1
+      a: 1,
+      age: 0
     });
   }
   /** A = { cx, bottom, w, vx }: the edge the drops hang from, this frame. */
@@ -1092,6 +1093,7 @@ var Drips = class {
     }
     for (let i = this.list.length - 1; i >= 0; i--) {
       const d = this.list[i];
+      d.age += dt;
       if (!d.fall) {
         if (!A) {
           d.fall = true;
@@ -1112,6 +1114,7 @@ var Drips = class {
           d.vy = Math.max(d.vL, 20);
           d.vx = d.vx * 0.6 + (A.vx || 0) * 0.15;
           d.neckL = d.L;
+          d.nx2 = d.x;
         }
       } else {
         d.vy += 1500 * dt;
@@ -1129,12 +1132,15 @@ var Drips = class {
   prims(out, ox = 0, oy = 0) {
     for (const d of this.list) {
       const r = d.r * (d.fall ? 0.35 + 0.65 * d.a : 1);
-      if (r < 0.3) continue;
-      out.push({ x: d.x + ox, y: d.y + oy, r });
+      const w = Math.min(1, d.age / 0.3) * (d.fall ? d.a * d.a : 1);
+      if (r < 0.3 || w < 5e-3) continue;
+      out.push({ x: d.x + ox, y: d.y + oy, r, w });
       const len = d.fall ? d.neckL : d.L;
       const nr = Math.max(1, d.r * 0.75 * (1 - len / (26 * this.scale)));
       const nx = d.ax ?? d.x, top = d.top ?? d.y;
-      if (len > 0.5) out.push({ x: nx + ox, y: top - 3 * this.scale + oy, x2: (d.fall ? nx : d.x) + ox, y2: top + len + oy, r: nr });
+      const nw = Math.min(1, len / (4 * this.scale)) * Math.min(1, d.age / 0.3);
+      if (len > 0.2 && nw > 5e-3)
+        out.push({ x: nx + ox, y: top - 3 * this.scale + oy, x2: (d.fall ? d.nx2 ?? nx : d.x) + ox, y2: top + len + oy, r: nr, w: nw * nw * (3 - 2 * nw) });
     }
     return out;
   }
@@ -1780,7 +1786,7 @@ var MAX = 40;
 var VS = `attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
 var FS = `precision highp float;
 uniform vec2 uRes; uniform float uDpr; uniform int uN;
-uniform vec4 uP[${MAX}]; uniform float uR[${MAX}];
+uniform vec4 uP[${MAX}]; uniform float uR[${MAX}]; uniform float uW[${MAX}];
 uniform float uK, uT, uWob, uSize, uZ;
 uniform vec3 uC, uL, uD, uK1, uWin;
 uniform vec4 uMat; // rough, clear, sheen, skin
@@ -1798,7 +1804,7 @@ float sdCap(vec3 p, vec4 s, float r){
 float body(vec3 p){
   float s = 0.;
   for (int i = 0; i < ${MAX}; i++) { if (i >= uN) break;
-    s += exp(-sdCap(p, uP[i], uR[i]) / uK);
+    s += uW[i] * exp(-sdCap(p, uP[i], uR[i]) / uK);
   }
   return -uK * log(max(s, 1e-30));
 }
@@ -1830,7 +1836,7 @@ void main(){
   for (int i = 0; i < ${MAX}; i++) { if (i >= uN) break;
     vec2 pa = xy - uP[i].xy, ba = uP[i].zw - uP[i].xy;
     float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
-    near = min(near, length(pa - ba * h) - uR[i]);
+    if (uW[i] > .01) near = min(near, length(pa - ba * h) - uR[i]);
   }
   if (near > uK * 3. + uRipple * .05 + 4.) discard;
   float d0 = map(vec3(xy, 0.));
@@ -1952,7 +1958,7 @@ var GLField = class _GLField {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.u = {};
-    for (const n of ["uRes", "uDpr", "uN", "uP", "uR", "uK", "uT", "uWob", "uSize", "uZ", "uC", "uL", "uD", "uK1", "uWin", "uMat", "uCen", "uRot", "uSkin", "uRipple"])
+    for (const n of ["uRes", "uDpr", "uN", "uP", "uR", "uW", "uK", "uT", "uWob", "uSize", "uZ", "uC", "uL", "uD", "uK1", "uWin", "uMat", "uCen", "uRot", "uSkin", "uRipple"])
       this.u[n] = gl.getUniformLocation(p, n);
     const m = skinMap({ size: 256 });
     const px = new Uint8Array(m.size * m.size);
@@ -1968,6 +1974,7 @@ var GLField = class _GLField {
     gl.uniform1i(this.u.uSkin, 0);
     this.P = new Float32Array(MAX * 4);
     this.R = new Float32Array(MAX);
+    this.W = new Float32Array(MAX);
     gl.clearColor(0, 0, 0, 0);
     canvas.addEventListener("webglcontextlost", (e) => e.preventDefault());
   }
@@ -1986,12 +1993,13 @@ var GLField = class _GLField {
     this.gl.clear(this.gl.COLOR_BUFFER_BIT);
   }
   /**
-   * prims: [{ x, y, r }] or capsules [{ x, y, x2, y2, r }], CSS px.
+   * prims: [{ x, y, r, w }] or capsules [{ x, y, x2, y2, r, w }], CSS px. w (0..1, default 1)
+   * is the weight in the blend: fade it to make a shape appear or vanish smoothly.
    * opts.jelly: { rough, clear, sheen, skin, size, wobble, t, r (ripple scale), blend,
    *               cx, cy (center), roll: [ax, ay] (skin rotation, rad) }; opts.light: [x, y] lean.
    */
   draw(prims, pal, opts = {}) {
-    const gl = this.gl, u = this.u, P2 = this.P, R = this.R, j = opts.jelly || {};
+    const gl = this.gl, u = this.u, P2 = this.P, R = this.R, Wt = this.W, j = opts.jelly || {};
     if (gl.isContextLost()) return;
     let n = 0, top = 0;
     for (const p of prims) {
@@ -2001,6 +2009,7 @@ var GLField = class _GLField {
       P2[n * 4 + 2] = p.x2 ?? p.x;
       P2[n * 4 + 3] = p.y2 ?? p.y;
       R[n] = p.r;
+      Wt[n] = p.w ?? 1;
       top = Math.max(top, p.r);
       n++;
     }
@@ -2018,6 +2027,7 @@ var GLField = class _GLField {
     gl.uniform1i(u.uN, n);
     gl.uniform4fv(u.uP, P2);
     gl.uniform1fv(u.uR, R);
+    gl.uniform1fv(u.uW, Wt);
     gl.uniform1f(u.uK, blend);
     gl.uniform1f(u.uT, j.t || 0);
     gl.uniform1f(u.uWob, j.wobble || 0);
@@ -2037,6 +2047,7 @@ var GLField = class _GLField {
 };
 
 // src/components/blob.js
+var sm = (x) => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
 var GooBlob = class extends GooElement {
   static attrs = ["count", "idle", "shading"];
   setup() {
@@ -2120,7 +2131,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
   splash(x = this.w / 2, y = this.h / 2, force = 1) {
     for (const b of this.balls) {
       const dx = b.s.x - x, dy = b.s.y - y, d = Math.hypot(dx, dy) || 1;
-      const k = force * 900 / (1 + d / this.R);
+      const k = force * 520 / (1 + d / this.R) / Math.sqrt(this.mat.mass);
       b.s.vx += dx / d * k;
       b.s.vy += dy / d * k;
     }
@@ -2180,7 +2191,8 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
       if (b === this.grab) {
         tx = p.x;
         ty = p.y;
-        k = m.tension * 0.9;
+        k = m.tension * 0.35;
+        c = m.damping * 1.6;
         if (Math.hypot(p.x - b.ax, p.y - b.ay) > R * 1.9 / Math.sqrt(m.stick)) this.grab = null, this.drip(1);
       }
       b.s.set(tx, ty);
@@ -2192,7 +2204,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     if (this.probe.r.x < 0.5) this.probe.s.snap(qx, qy);
     this.probe.s.step(dt, m, m.tension * 3, m.damping * 1.5);
     this.probe.r.target = p.in && !this.grab ? R * 0.34 * near * Math.min(1.4, m.stick) : 0;
-    this.probe.r.step(dt, m, m.tension, m.damping);
+    this.probe.r.step(dt, m, m.tension * 0.3, m.damping * 1.3);
     let sp = Math.hypot(this.probe.s.vx, this.probe.s.vy) * 0.5;
     for (const b of this.balls) sp = Math.max(sp, Math.hypot(b.s.vx, b.s.vy));
     const wt = prefersReducedMotion() ? 0 : Math.min(1, sp / 700);
@@ -2219,16 +2231,16 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
       const b = this.balls[i], q = prims[i];
       q.r *= 1.12;
       const d = Math.hypot(q.x - gx, q.y - gy), rest = this.R * 0.62;
-      if (d > rest + this.R * 0.15) {
-        const k = Math.max(0, 1 - (d - rest) / (this.R * 2.2 / Math.sqrt(this.mat.stick)));
-        if (k > 0) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: b.r * (0.2 + 0.45 * k) });
-      }
+      const k = Math.max(0, 1 - (d - rest) / (this.R * 2.2 / Math.sqrt(this.mat.stick)));
+      const w = sm((d - rest) / (this.R * 0.35)) * sm(k / 0.3);
+      if (w > 5e-3) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: b.r * (0.2 + 0.45 * k), w });
     }
     if (this.probe.r.x > 0.5) {
       const q = prims[nb];
       const k = Math.min(1, Math.max(0, (q.r - this.R * 0.05) / (this.R * 0.15)));
-      q.r *= 1.12 * k * k * (3 - 2 * k);
-      if (q.r > 1) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: q.r * 0.6 });
+      q.r *= 1.12;
+      q.w = k * k * (3 - 2 * k);
+      if (q.w > 5e-3) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: q.r * 0.6, w: q.w });
     }
     const m = this.mat, sf = m.surface, R = this.R;
     const cx = gx, cy = gy;

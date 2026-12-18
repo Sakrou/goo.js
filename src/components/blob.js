@@ -11,6 +11,8 @@ import { Spring, Spring2 } from '../core/spring.js';
 import { Drips } from '../core/drips.js';
 import { prefersReducedMotion } from '../core/materials.js';
 
+const sm = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+
 export class GooBlob extends GooElement {
   static attrs = ['count', 'idle', 'shading'];
 
@@ -104,7 +106,8 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
   splash(x = this.w / 2, y = this.h / 2, force = 1) {
     for (const b of this.balls) {
       const dx = b.s.x - x, dy = b.s.y - y, d = Math.hypot(dx, dy) || 1;
-      const k = (force * 900) / (1 + d / this.R);
+      // A push, not a blast: heavy goo barely gives.
+      const k = (force * 520) / (1 + d / this.R) / Math.sqrt(this.mat.mass);
       b.s.vx += (dx / d) * k;
       b.s.vy += (dy / d) * k;
     }
@@ -170,7 +173,9 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
       if (b === this.grab) {
         tx = p.x;
         ty = p.y;
-        k = m.tension * 0.9;
+        // Dragged through syrup: it follows the finger with a lag, never snaps to it.
+        k = m.tension * 0.35;
+        c = m.damping * 1.6;
         // Pulled too far: the neck snaps and the piece flies home.
         if (Math.hypot(p.x - b.ax, p.y - b.ay) > R * 1.9 / Math.sqrt(m.stick)) (this.grab = null), this.drip(1);
       }
@@ -185,7 +190,8 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     if (this.probe.r.x < 0.5) this.probe.s.snap(qx, qy);
     this.probe.s.step(dt, m, m.tension * 3, m.damping * 1.5);
     this.probe.r.target = p.in && !this.grab ? R * 0.34 * near * Math.min(1.4, m.stick) : 0;
-    this.probe.r.step(dt, m, m.tension, m.damping);
+    // It swells and melts back slowly, like goo, never pops in or out.
+    this.probe.r.step(dt, m, m.tension * 0.3, m.damping * 1.3);
     // Shaken goo ripples: fast pieces stir the surface, the material calms it down.
     let sp = Math.hypot(this.probe.s.vx, this.probe.s.vy) * 0.5;
     for (const b of this.balls) sp = Math.max(sp, Math.hypot(b.s.vx, b.s.vy));
@@ -216,18 +222,19 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     for (let i = 0; i < nb; i++) {
       const b = this.balls[i], q = prims[i];
       q.r *= 1.12;
+      // The neck grows in as the piece leaves, thins as it stretches, fades as it breaks.
       const d = Math.hypot(q.x - gx, q.y - gy), rest = this.R * 0.62;
-      if (d > rest + this.R * 0.15) {
-        const k = Math.max(0, 1 - (d - rest) / (this.R * 2.2 / Math.sqrt(this.mat.stick)));
-        if (k > 0) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: b.r * (0.2 + 0.45 * k) });
-      }
+      const k = Math.max(0, 1 - (d - rest) / (this.R * 2.2 / Math.sqrt(this.mat.stick)));
+      const w = sm((d - rest) / (this.R * 0.35)) * sm(k / 0.3);
+      if (w > 0.005) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: b.r * (0.2 + 0.45 * k), w });
     }
     if (this.probe.r.x > 0.5) {
       const q = prims[nb];
       // Grows in smoothly (no needle while tiny), attached by a neck.
       const k = Math.min(1, Math.max(0, (q.r - this.R * 0.05) / (this.R * 0.15)));
-      q.r *= 1.12 * k * k * (3 - 2 * k);
-      if (q.r > 1) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: q.r * 0.6 });
+      q.r *= 1.12;
+      q.w = k * k * (3 - 2 * k);
+      if (q.w > 0.005) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: q.r * 0.6, w: q.w });
     }
     // Jelly: the candy material, tuned by the goo. High surface tension = smooth varnish
     // (honey), low = matte velvet (gum). Heavy goo has wide lazy swirls and rolls slower.
