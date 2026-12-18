@@ -1,0 +1,6 @@
+node_modules/
+assets/previews/.frames/
+.DS_Store
+Thumbs.db
+*.log
+.env

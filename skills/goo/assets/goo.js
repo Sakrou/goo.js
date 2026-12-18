@@ -1,0 +1,2298 @@
+/*! goo.js v0.1.0 | MIT | github.com/sakrou/goo.js */
+
+// src/core/ticker.js
+var STEP = 1 / 120;
+var MAX_STEPS = 10;
+var sims = /* @__PURE__ */ new Set();
+var raf = 0;
+var last = 0;
+var acc = 0;
+var manual = false;
+function frame(t) {
+  raf = 0;
+  const dt = last ? Math.min((t - last) / 1e3, 0.1) : STEP;
+  last = t;
+  tick(dt);
+}
+function tick(dt) {
+  acc += dt;
+  let n = 0;
+  while (acc >= STEP && n < MAX_STEPS) {
+    for (const s of sims) if (s.awake && s.visible !== false) s.step(STEP);
+    acc -= STEP;
+    n++;
+  }
+  if (n === MAX_STEPS) acc = 0;
+  let busy = false;
+  for (const s of sims) {
+    if (!s.awake || s.visible === false) continue;
+    s.render();
+    if (s.settled()) s.awake = false;
+    else busy = true;
+  }
+  if (busy) request();
+  else last = 0;
+}
+function request() {
+  if (manual || raf || typeof document === "undefined" || document.hidden) return;
+  raf = requestAnimationFrame(frame);
+}
+var ticker = {
+  STEP,
+  add(sim) {
+    sims.add(sim);
+    this.wake(sim);
+  },
+  remove(sim) {
+    sims.delete(sim);
+  },
+  /** Wake a simulation (after a pointer event, a resize, a new value). */
+  wake(sim) {
+    sim.awake = true;
+    request();
+  },
+  /**
+   * Manual clock, for tests and frame-perfect recordings:
+   * ticker.manual(true); ticker.advance(1000 / 30);
+   */
+  manual(on = true) {
+    manual = on;
+    if (on && raf) cancelAnimationFrame(raf), raf = 0;
+    if (!on) last = 0, request();
+  },
+  advance(ms) {
+    tick(ms / 1e3);
+  },
+  get size() {
+    return sims.size;
+  }
+};
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    last = 0;
+    if (!document.hidden) {
+      for (const s of sims) if (s.awake) return request();
+    }
+  });
+}
+
+// src/core/materials.js
+var materials = {
+  // Balanced jelly. The default.
+  gel: { tension: 260, mass: 1, damping: 14, stick: 1, surface: 0.5 },
+  // Wobbly, very sticky, long jiggle.
+  slime: { tension: 140, mass: 1.3, damping: 7, stick: 1.6, surface: 0.8 },
+  // Heavy and slow, no bounce, stretches a lot before letting go.
+  honey: { tension: 70, mass: 1.8, damping: 22, stick: 2.4, surface: 1 },
+  // Snappy and elastic, bounces back fast.
+  gum: { tension: 420, mass: 0.8, damping: 9, stick: 0.7, surface: 0.35 }
+};
+var KEYS = ["tension", "mass", "damping", "stick", "surface"];
+function defineMaterial(name, props) {
+  materials[name] = { ...materials.gel, ...props };
+  return materials[name];
+}
+var reduce = typeof matchMedia !== "undefined" ? matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
+function prefersReducedMotion() {
+  return reduce.matches;
+}
+function resolveMaterial(el) {
+  const base = materials[el.getAttribute("material")] || materials.gel;
+  const m = { ...base };
+  for (const k of KEYS) {
+    const v = parseFloat(el.getAttribute(k));
+    if (Number.isFinite(v)) m[k] = v;
+  }
+  m.mass = Math.max(0.05, m.mass);
+  m.tension = Math.max(1, m.tension);
+  if (reduce.matches) {
+    m.tension = 600;
+    m.damping = 2 * Math.sqrt(600 * m.mass);
+    m.stick = 0;
+  }
+  return m;
+}
+var MATERIAL_ATTRS = ["material", ...KEYS];
+
+// src/core/color.js
+var DEFAULTS = {
+  color: "#FF168D",
+  light: "#F5A5D1",
+  deep: "#F50091",
+  ink: "#09090B"
+};
+var probe;
+var cache = /* @__PURE__ */ new Map();
+function parseColor(str) {
+  str = (str || "").trim();
+  if (cache.has(str)) return cache.get(str);
+  probe ||= document.createElement("canvas").getContext("2d");
+  probe.fillStyle = "#000";
+  probe.fillStyle = str;
+  const s = probe.fillStyle;
+  let out;
+  if (s[0] === "#") {
+    out = [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16), 1];
+  } else {
+    const n = s.match(/[\d.]+/g).map(Number);
+    out = [n[0], n[1], n[2], n[3] ?? 1];
+  }
+  cache.set(str, out);
+  return out;
+}
+function readPalette(el) {
+  const cs = getComputedStyle(el);
+  const get = (name, def) => cs.getPropertyValue(`--goo-${name}`).trim() || def;
+  const color = el.getAttribute("color") || get("color", DEFAULTS.color);
+  return {
+    color: parseColor(color),
+    light: parseColor(get("light", DEFAULTS.light)),
+    deep: parseColor(get("deep", DEFAULTS.deep)),
+    ink: parseColor(get("ink", DEFAULTS.ink)),
+    css: { color, light: get("light", DEFAULTS.light), deep: get("deep", DEFAULTS.deep) }
+  };
+}
+function mix(a, b, t) {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1];
+}
+function rgba(c, a = 1) {
+  return `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+}
+
+// src/core/element.js
+var GooElement = class extends HTMLElement {
+  /** Extra attributes a component wants to observe. */
+  static attrs = [];
+  static get observedAttributes() {
+    return [...MATERIAL_ATTRS, "color", ...this.attrs];
+  }
+  constructor() {
+    super();
+    this.awake = false;
+    this.visible = true;
+    this.root = this.attachShadow({ mode: "open" });
+  }
+  connectedCallback() {
+    if (!this._ready) {
+      this._ready = true;
+      this.setup();
+    }
+    this.mat = resolveMaterial(this);
+    this.pal = readPalette(this);
+    this._ro = new ResizeObserver(() => {
+      this.layout();
+      this.wake();
+    });
+    this._ro.observe(this);
+    this._io = new IntersectionObserver(([e]) => {
+      this.visible = e.isIntersecting;
+      if (this.visible) this.wake();
+    });
+    this._io.observe(this);
+    ticker.add(this);
+  }
+  disconnectedCallback() {
+    this._ro?.disconnect();
+    this._io?.disconnect();
+    ticker.remove(this);
+  }
+  attributeChangedCallback(name, old, val) {
+    if (!this._ready || old === val) return;
+    if (name === "color") this.pal = readPalette(this);
+    else if (MATERIAL_ATTRS.includes(name)) this.mat = resolveMaterial(this);
+    this.changed?.(name, val);
+    this.wake();
+  }
+  /** Re-read CSS custom properties (--goo-color...) after a theme change. */
+  refresh() {
+    this.pal = readPalette(this);
+    this.mat = resolveMaterial(this);
+    this.layout();
+    this.wake();
+  }
+  wake() {
+    if (this._ready) ticker.wake(this);
+  }
+  /** Pointer position relative to the element, with velocity in px/s. */
+  track(e, p, ox = 0, oy = 0) {
+    const r = this.getBoundingClientRect();
+    const x = e.clientX - r.left + ox, y = e.clientY - r.top + oy;
+    const t = e.timeStamp || performance.now();
+    if (p.t && t > p.t) {
+      const dt = (t - p.t) / 1e3;
+      const clamp = (v) => Math.max(-900, Math.min(900, v));
+      p.vx = clamp((x - p.x) / dt);
+      p.vy = clamp((y - p.y) / dt);
+    }
+    p.x = x;
+    p.y = y;
+    p.t = t;
+  }
+  setup() {
+  }
+  layout() {
+  }
+  step() {
+  }
+  render() {
+  }
+  settled() {
+    return true;
+  }
+};
+for (const k of [...MATERIAL_ATTRS, "color"]) {
+  Object.defineProperty(GooElement.prototype, k, {
+    get() {
+      return this.getAttribute(k);
+    },
+    set(v) {
+      v == null ? this.removeAttribute(k) : this.setAttribute(k, v);
+    }
+  });
+}
+function define(name, cls) {
+  if (!customElements.get(name)) customElements.define(name, cls);
+}
+function canvasCtx(canvas, w, h) {
+  const dpr = Math.min(globalThis.devicePixelRatio || 1, 2);
+  canvas.width = Math.ceil(w * dpr);
+  canvas.height = Math.ceil(h * dpr);
+  canvas.style.width = w + "px";
+  canvas.style.height = h + "px";
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return ctx;
+}
+
+// src/core/spring.js
+var Spring = class {
+  constructor(value = 0) {
+    this.x = value;
+    this.v = 0;
+    this.target = value;
+  }
+  step(dt, m, k = m.tension, c = m.damping) {
+    const f = -k * (this.x - this.target) - c * this.v;
+    this.v += f / m.mass * dt;
+    this.x += this.v * dt;
+  }
+  snap(v = this.target) {
+    this.x = this.target = v;
+    this.v = 0;
+  }
+  rest(eps = 0.01) {
+    return Math.abs(this.v) < eps && Math.abs(this.x - this.target) < eps;
+  }
+};
+var Spring2 = class {
+  constructor(x = 0, y = 0) {
+    this.x = x;
+    this.y = y;
+    this.vx = 0;
+    this.vy = 0;
+    this.tx = x;
+    this.ty = y;
+  }
+  step(dt, m, k = m.tension, c = m.damping) {
+    this.vx += (-k * (this.x - this.tx) - c * this.vx) / m.mass * dt;
+    this.vy += (-k * (this.y - this.ty) - c * this.vy) / m.mass * dt;
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+  }
+  set(x, y) {
+    this.tx = x;
+    this.ty = y;
+  }
+  snap(x = this.tx, y = this.ty) {
+    this.x = this.tx = x;
+    this.y = this.ty = y;
+    this.vx = this.vy = 0;
+  }
+  rest(eps = 0.05) {
+    return Math.abs(this.vx) < eps && Math.abs(this.vy) < eps && Math.abs(this.x - this.tx) < eps && Math.abs(this.y - this.ty) < eps;
+  }
+};
+
+// src/core/softbody.js
+var SoftBody = class {
+  constructor(count = 48) {
+    this.n = count;
+    this.px = new Float32Array(count);
+    this.py = new Float32Array(count);
+    this.vx = new Float32Array(count);
+    this.vy = new Float32Array(count);
+    this.rx = new Float32Array(count);
+    this.ry = new Float32Array(count);
+    this.nx = new Float32Array(count);
+    this.ny = new Float32Array(count);
+    this.center = new Spring2();
+    this.sx = new Spring(1);
+    this.sy = new Spring(1);
+    this.pointer = { x: 0, y: 0, vx: 0, vy: 0, inside: false, near: false, down: false };
+    this.reach = 70;
+    this.bulge = 9;
+    this.dent = 7;
+    this.squash = [1.035, 0.9];
+    this.plop = 60;
+  }
+  /** Sample a rounded rectangle (w x h, radius r) evenly along its perimeter. */
+  shape(w, h, r, cx = w / 2, cy = h / 2) {
+    r = Math.min(r, w / 2, h / 2);
+    const sw = w - 2 * r, sh = h - 2 * r, arc = Math.PI / 2 * r;
+    const per = 2 * sw + 2 * sh + 4 * arc;
+    const segs = [
+      [sw, (t) => [-w / 2 + r + t, -h / 2, 0, -1]],
+      [arc, (t) => corner(w / 2 - r, -h / 2 + r, -Math.PI / 2 + t / r)],
+      [sh, (t) => [w / 2, -h / 2 + r + t, 1, 0]],
+      [arc, (t) => corner(w / 2 - r, h / 2 - r, t / r)],
+      [sw, (t) => [w / 2 - r - t, h / 2, 0, 1]],
+      [arc, (t) => corner(-w / 2 + r, h / 2 - r, Math.PI / 2 + t / r)],
+      [sh, (t) => [-w / 2, h / 2 - r - t, -1, 0]],
+      [arc, (t) => corner(-w / 2 + r, -h / 2 + r, Math.PI + t / r)]
+    ];
+    function corner(ox, oy, a) {
+      const c = Math.cos(a), s = Math.sin(a);
+      return [ox + c * r, oy + s * r, c, s];
+    }
+    const first = !this.w;
+    for (let i = 0; i < this.n; i++) {
+      let t = i / this.n * per;
+      let k = 0;
+      while (k < segs.length - 1 && t > segs[k][0]) t -= segs[k++][0];
+      const [x, y, nx, ny] = segs[k][1](Math.min(t, segs[k][0]));
+      this.rx[i] = x;
+      this.ry[i] = y;
+      this.nx[i] = nx;
+      this.ny[i] = ny;
+    }
+    this.w = w;
+    this.h = h;
+    this.center.snap(cx, cy);
+    if (first) this.reset();
+  }
+  reset() {
+    const c = this.center;
+    for (let i = 0; i < this.n; i++) {
+      this.px[i] = c.x + this.rx[i];
+      this.py[i] = c.y + this.ry[i];
+      this.vx[i] = this.vy[i] = 0;
+    }
+  }
+  /** Press: squash the body (wider, flatter). Release: let it spring back. */
+  press(down) {
+    this.pointer.down = down;
+    this.sx.target = down ? this.squash[0] : 1;
+    this.sy.target = down ? this.squash[1] : 1;
+    if (!down) {
+      for (let i = 0; i < this.n; i++) {
+        this.vx[i] += this.nx[i] * this.plop;
+        this.vy[i] += this.ny[i] * this.plop;
+      }
+    }
+  }
+  step(dt, m) {
+    const n = this.n, c = this.center, p = this.pointer;
+    c.step(dt, m);
+    this.sx.step(dt, m, m.tension * 0.8, m.damping * 0.7);
+    this.sy.step(dt, m, m.tension * 0.8, m.damping * 0.7);
+    const k = m.tension, damp = m.damping, inv = 1 / m.mass;
+    const ks = k * m.surface * 1.4;
+    const R = this.reach, stick = m.stick;
+    const sx = this.sx.x, sy = this.sy.x;
+    const { px, py, vx, vy } = this;
+    for (let i = 0; i < n; i++) {
+      let tx = c.x + this.rx[i] * sx, ty = c.y + this.ry[i] * sy;
+      let fx = 0, fy = 0;
+      if (p.near && stick > 0) {
+        const dx = p.x - tx, dy = p.y - ty;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < R) {
+          const w = (1 - dist / R) ** 2;
+          const amp = p.down ? -this.dent : this.bulge * stick;
+          tx += this.nx[i] * amp * w;
+          ty += this.ny[i] * amp * w;
+          fx += p.vx * w * stick * 1.6 * m.damping * 0.25;
+          fy += p.vy * w * stick * 1.6 * m.damping * 0.25;
+        }
+      }
+      const a = i ? i - 1 : n - 1, b = i === n - 1 ? 0 : i + 1;
+      fx += k * (tx - px[i]) + ks * ((px[a] + px[b]) * 0.5 - px[i]) - damp * vx[i];
+      fy += k * (ty - py[i]) + ks * ((py[a] + py[b]) * 0.5 - py[i]) - damp * vy[i];
+      vx[i] += fx * inv * dt;
+      vy[i] += fy * inv * dt;
+    }
+    for (let i = 0; i < n; i++) {
+      px[i] += vx[i] * dt;
+      py[i] += vy[i] * dt;
+    }
+    p.vx *= 0.9;
+    p.vy *= 0.9;
+  }
+  settled() {
+    if (this.pointer.near && (Math.abs(this.pointer.vx) > 1 || Math.abs(this.pointer.vy) > 1)) return false;
+    if (!this.center.rest() || !this.sx.rest(5e-4) || !this.sy.rest(5e-4)) return false;
+    for (let i = 0; i < this.n; i++) if (Math.abs(this.vx[i]) > 0.5 || Math.abs(this.vy[i]) > 0.5) return false;
+    return true;
+  }
+  /** Smooth closed path (Catmull-Rom to cubic Bezier) through the ring. */
+  path(target, ox = 0, oy = 0) {
+    const { px, py, n } = this;
+    const svg = !target;
+    let out = "";
+    const P2 = (i) => [px[(i + n) % n] + ox, py[(i + n) % n] + oy];
+    const [sx, sy] = P2(0);
+    if (svg) out += `M${sx.toFixed(1)} ${sy.toFixed(1)}`;
+    else target.moveTo(sx, sy);
+    for (let i = 0; i < n; i++) {
+      const [x0, y0] = P2(i - 1), [x1, y1] = P2(i), [x2, y2] = P2(i + 1), [x3, y3] = P2(i + 2);
+      const c1x = x1 + (x2 - x0) / 6, c1y = y1 + (y2 - y0) / 6;
+      const c2x = x2 - (x3 - x1) / 6, c2y = y2 - (y3 - y1) / 6;
+      if (svg)
+        out += `C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      else target.bezierCurveTo(c1x, c1y, c2x, c2y, x2, y2);
+    }
+    if (svg) return out + "Z";
+    target.closePath();
+    return target;
+  }
+};
+
+// src/core/field.js
+var LX = -0.45;
+var LY = -0.62;
+var LZ = 0.64;
+var Field = class {
+  constructor(canvas, { quality = 1 } = {}) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.quality = quality;
+    this.w = this.h = 0;
+    this.prev = null;
+    this.buf = new Float32Array(0);
+  }
+  resize(w, h) {
+    const s = Math.min(globalThis.devicePixelRatio || 1, 1.5) * this.quality;
+    this.scale = s;
+    this.w = w;
+    this.h = h;
+    this.W = Math.max(1, Math.ceil(w * s));
+    this.H = Math.max(1, Math.ceil(h * s));
+    this.canvas.width = this.W;
+    this.canvas.height = this.H;
+    this.canvas.style.width = w + "px";
+    this.canvas.style.height = h + "px";
+    this.img = this.ctx.createImageData(this.W, this.H);
+    this.prev = null;
+  }
+  clear() {
+    this.ctx.clearRect(0, 0, this.W, this.H);
+    this.img.data.fill(0);
+    this.prev = null;
+  }
+  /**
+   * prims: [{ x, y, r }] balls or [{ x, y, x2, y2, r }] capsules, in CSS pixels.
+   * pal: palette from readPalette(). opts: { bevel, shade, opacity, contrast, gloss, light: [x, y] }
+   */
+  draw(prims, pal, opts = {}) {
+    if (!this.img) return;
+    const s = this.scale, W = this.W, H = this.H, d = this.img.data;
+    const n = prims.length;
+    if (this.buf.length < n * 6) this.buf = new Float32Array(n * 6);
+    const P2 = this.buf;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, live = 0;
+    let sum = 0;
+    for (const p of prims) if (p.r > 0) sum += p.r * p.r;
+    const m = Math.sqrt(sum) * s + 2;
+    for (const p of prims) {
+      const r = p.r * s;
+      if (!(r > 0.2)) continue;
+      const ax = p.x * s, ay = p.y * s;
+      const bx = (p.x2 ?? p.x) * s, by = (p.y2 ?? p.y) * s;
+      x0 = Math.min(x0, ax - m, bx - m);
+      y0 = Math.min(y0, ay - m, by - m);
+      x1 = Math.max(x1, ax + m, bx + m);
+      y1 = Math.max(y1, ay + m, by + m);
+      const o = live++ * 6;
+      const ex = bx - ax, ey = by - ay, l2 = ex * ex + ey * ey;
+      P2[o] = ax;
+      P2[o + 1] = ay;
+      P2[o + 2] = ex;
+      P2[o + 3] = ey;
+      P2[o + 4] = r * r;
+      P2[o + 5] = l2 > 1e-6 ? 1 / l2 : 0;
+    }
+    const cur = live ? [Math.max(0, x0 | 0), Math.max(0, y0 | 0), Math.min(W, Math.ceil(x1)), Math.min(H, Math.ceil(y1))] : null;
+    const pr = this.prev;
+    if (!cur && !pr) return;
+    const ux0 = Math.min(cur ? cur[0] : W, pr ? pr[0] : W);
+    const uy0 = Math.min(cur ? cur[1] : H, pr ? pr[1] : H);
+    const ux1 = Math.max(cur ? cur[2] : 0, pr ? pr[2] : 0);
+    const uy1 = Math.max(cur ? cur[3] : 0, pr ? pr[3] : 0);
+    this.prev = cur;
+    if (ux1 <= ux0 || uy1 <= uy0) return;
+    const shade = opts.shade !== false;
+    const opacity = opts.opacity ?? 1;
+    const contrast = opts.contrast ?? 1, gloss = opts.gloss ?? 1;
+    const B = Math.max(1, (opts.bevel ?? 14) * s);
+    const C = pal.color, Lt = pal.light, Dp = pal.deep;
+    let lx = LX, ly = LY, lz = LZ;
+    if (opts.light) {
+      lx += opts.light[0] * 0.35;
+      ly += opts.light[1] * 0.35;
+      const il = 1 / Math.hypot(lx, ly, lz);
+      lx *= il;
+      ly *= il;
+      lz *= il;
+    }
+    let hx = lx, hy = ly, hz = lz + 1;
+    const ih = 1 / Math.hypot(hx, hy, hz);
+    hx *= ih;
+    hy *= ih;
+    hz *= ih;
+    const fd = Math.min(1, Math.max(0, lz) * 1.2);
+    const fk = (1 - contrast) * 0.85 + contrast * fd;
+    const fh = Math.max(0, hz), f2 = fh * fh, f4 = f2 * f2, f16 = f4 * f4 * f4 * f4;
+    const fs = (f16 * f16 * f16 * 0.95 + f4 * 0.1) * gloss;
+    const FR = Dp[0] + (C[0] - Dp[0]) * fk, FG = Dp[1] + (C[1] - Dp[1]) * fk, FB = Dp[2] + (C[2] - Dp[2]) * fk;
+    const flat = shade ? [FR + (255 - FR) * fs, FG + (255 - FG) * fs, FB + (255 - FB) * fs] : [C[0], C[1], C[2]];
+    const flatA = opacity * 255;
+    const TS = 8;
+    const act = this.act && this.act.length >= live ? this.act : this.act = new Int32Array(Math.max(16, live));
+    const cx0 = cur ? cur[0] : 0, cy0 = cur ? cur[1] : 0, cx1 = cur ? cur[2] : 0, cy1 = cur ? cur[3] : 0;
+    for (let ty = uy0; ty < uy1; ty += TS) {
+      const ty1 = Math.min(uy1, ty + TS);
+      for (let tx = ux0; tx < ux1; tx += TS) {
+        const tx1 = Math.min(ux1, tx + TS);
+        let lo = 0, hi = 0, na = 0;
+        if (cur && tx1 > cx0 && tx < cx1 && ty1 > cy0 && ty < cy1) {
+          const mx = (tx + tx1) * 0.5, my = (ty + ty1) * 0.5;
+          const hd = Math.hypot(tx1 - tx, ty1 - ty) * 0.5;
+          for (let k = 0, o = 0; k < live; k++, o += 6) {
+            let dmin2, dmax2;
+            if (P2[o + 5]) {
+              const dc = segDist(mx, my, P2, o);
+              const dmin = dc > hd ? dc - hd : 0;
+              dmin2 = dmin * dmin;
+              dmax2 = Math.max(segDist2(tx, ty, P2, o), segDist2(tx1, ty, P2, o), segDist2(tx, ty1, P2, o), segDist2(tx1, ty1, P2, o));
+            } else {
+              const ax = P2[o], ay = P2[o + 1];
+              const ex = ax < tx ? tx - ax : ax > tx1 ? ax - tx1 : 0;
+              const ey = ay < ty ? ty - ay : ay > ty1 ? ay - ty1 : 0;
+              dmin2 = ex * ex + ey * ey;
+              const fx = Math.max(Math.abs(ax - tx), Math.abs(ax - tx1));
+              const fy = Math.max(Math.abs(ay - ty), Math.abs(ay - ty1));
+              dmax2 = fx * fx + fy * fy;
+            }
+            const up = P2[o + 4] / (dmin2 + 0.01);
+            hi += up;
+            lo += P2[o + 4] / (dmax2 + 0.01);
+            if (up > 4e-3) act[na++] = o;
+          }
+        }
+        if (hi < 0.4) {
+          for (let y = ty; y < ty1; y++) for (let i = (y * W + tx) * 4 + 3, e = (y * W + tx1) * 4; i < e; i += 4) d[i] = 0;
+          continue;
+        }
+        if (lo >= 3.5 || !shade && lo >= 1.2) {
+          for (let y = ty; y < ty1; y++)
+            for (let i = (y * W + tx) * 4, e = (y * W + tx1) * 4; i < e; i += 4) {
+              d[i] = flat[0];
+              d[i + 1] = flat[1];
+              d[i + 2] = flat[2];
+              d[i + 3] = flatA;
+            }
+          continue;
+        }
+        for (let y = ty; y < ty1; y++) {
+          const Y = y + 0.5;
+          for (let x = tx, i = (y * W + tx) * 4; x < tx1; x++, i += 4) {
+            const X = x + 0.5;
+            let f = 0, gx = 0, gy = 0;
+            for (let k2 = 0; k2 < na; k2++) {
+              const o = act[k2];
+              let dx = X - P2[o], dy = Y - P2[o + 1];
+              if (P2[o + 5]) {
+                let t2 = (dx * P2[o + 2] + dy * P2[o + 3]) * P2[o + 5];
+                t2 = t2 < 0 ? 0 : t2 > 1 ? 1 : t2;
+                dx -= t2 * P2[o + 2];
+                dy -= t2 * P2[o + 3];
+              }
+              const d2 = dx * dx + dy * dy + 0.01;
+              const fi = P2[o + 4] / d2;
+              f += fi;
+              const q = -2 * fi / d2;
+              gx += q * dx;
+              gy += q * dy;
+            }
+            if (f < 0.4) {
+              d[i + 3] = 0;
+              continue;
+            }
+            const si = 1 / Math.sqrt(f);
+            const g = Math.sqrt(gx * gx + gy * gy) + 1e-9;
+            const e = (1 - si) / (0.5 * si * si * si * g + 1e-9);
+            let a = e + 0.5;
+            if (a <= 0) {
+              d[i + 3] = 0;
+              continue;
+            }
+            if (a > 1) a = 1;
+            if (!shade) {
+              d[i] = C[0];
+              d[i + 1] = C[1];
+              d[i + 2] = C[2];
+              d[i + 3] = a * opacity * 255;
+              continue;
+            }
+            let t = e / B;
+            const tf = (f - 1) * 0.4;
+            if (tf > t) t = tf;
+            if (t >= 1) {
+              d[i] = flat[0];
+              d[i + 1] = flat[1];
+              d[i + 2] = flat[2];
+              d[i + 3] = a * flatA;
+              continue;
+            }
+            if (t < 0) t = 0;
+            const u = 1 - t;
+            const slope = u / Math.sqrt(Math.max(1 - u * u, 4e-4));
+            const ox = -gx / g, oy = -gy / g;
+            let nx = ox * slope, ny = oy * slope;
+            const inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+            nx *= inv;
+            ny *= inv;
+            const nz = inv;
+            let diff = nx * lx + ny * ly + nz * lz;
+            diff = diff < 0 ? 0 : diff;
+            let nh = nx * hx + ny * hy + nz * hz;
+            nh = nh < 0 ? 0 : nh;
+            const n2 = nh * nh, n4 = n2 * n2, n8 = n4 * n4, n16 = n8 * n8, n32 = n16 * n16;
+            const spec = (n32 * n16 * 0.95 + n4 * 0.1) * gloss;
+            const rim = (1 - nz) * (1 - nz) * contrast;
+            let k = diff * 1.2;
+            k = k > 1 ? 1 : k;
+            k = (1 - contrast) * 0.85 + contrast * k;
+            let r = Dp[0] + (C[0] - Dp[0]) * k;
+            let gg = Dp[1] + (C[1] - Dp[1]) * k;
+            let b = Dp[2] + (C[2] - Dp[2]) * k;
+            const rl = rim * 0.6;
+            r += (Lt[0] - r) * rl;
+            gg += (Lt[1] - gg) * rl;
+            b += (Lt[2] - b) * rl;
+            r += (255 - r) * spec;
+            gg += (255 - gg) * spec;
+            b += (255 - b) * spec;
+            d[i] = r;
+            d[i + 1] = gg;
+            d[i + 2] = b;
+            d[i + 3] = a * opacity * 255;
+          }
+        }
+      }
+    }
+    this.ctx.putImageData(this.img, 0, 0, ux0, uy0, ux1 - ux0, uy1 - uy0);
+  }
+};
+function segDist2(x, y, P2, o) {
+  let dx = x - P2[o], dy = y - P2[o + 1];
+  let t = (dx * P2[o + 2] + dy * P2[o + 3]) * P2[o + 5];
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  dx -= t * P2[o + 2];
+  dy -= t * P2[o + 3];
+  return dx * dx + dy * dy;
+}
+function segDist(x, y, P2, o) {
+  return Math.sqrt(segDist2(x, y, P2, o));
+}
+
+// src/core/drips.js
+var rnd = (a, b) => a + Math.random() * (b - a);
+var Drips = class {
+  /**
+   * scale   1 = drops of ~6 px (nav size), 3 = blob size
+   * max     drops alive at once
+   * every   [min, max] seconds between spontaneous drops, when auto is on
+   */
+  constructor({ scale = 1, max = 3, every = [1.6, 3.8] } = {}) {
+    this.scale = scale;
+    this.max = max;
+    this.every = every;
+    this.list = [];
+    this.wait = rnd(0.6, 1.4);
+    this.auto = false;
+  }
+  /** u: where along the anchor, -0.5 (left) to 0.5 (right). */
+  spawn(A, u = rnd(-0.32, 0.32)) {
+    if (this.list.length >= this.max || !A) return;
+    const s = this.scale;
+    this.list.push({
+      u,
+      x: A.cx + u * A.w * 0.8,
+      vx: 0,
+      L: 0,
+      vL: 0,
+      y: A.bottom,
+      vy: 0,
+      r: 2 * s,
+      rMax: rnd(5.5, 8) * s,
+      fall: false,
+      neckL: 0,
+      a: 1
+    });
+  }
+  /** A = { cx, bottom, w, vx }: the edge the drops hang from, this frame. */
+  step(dt, A) {
+    const s = this.scale;
+    if (this.auto && A) {
+      this.wait -= dt;
+      if (this.wait <= 0) {
+        this.wait = rnd(this.every[0], this.every[1]);
+        this.spawn(A);
+      }
+    }
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const d = this.list[i];
+      if (!d.fall) {
+        if (!A) {
+          d.fall = true;
+          continue;
+        }
+        const ax = A.cx + d.u * A.w * 0.8;
+        d.vx += (95 * (ax - d.x) - 8 * d.vx) * dt;
+        d.x += d.vx * dt;
+        d.r = Math.min(d.rMax, d.r + dt * 3.2 * s);
+        const Lt = d.r * 0.9 + (d.r / d.rMax) ** 3 * 13 * s;
+        d.vL += (60 * (Lt - d.L) - 5 * d.vL) * dt;
+        d.L += d.vL * dt;
+        d.ax = ax;
+        d.top = A.bottom;
+        d.y = A.bottom + d.L - d.r * 0.6;
+        if (d.r >= d.rMax && d.L > Lt - 0.6 * s && Math.random() < dt * 2.5 || Math.abs(d.x - ax) > 16 * s) {
+          d.fall = true;
+          d.vy = Math.max(d.vL, 20);
+          d.vx = d.vx * 0.6 + (A.vx || 0) * 0.15;
+          d.neckL = d.L;
+        }
+      } else {
+        d.vy += 1500 * dt;
+        d.y += d.vy * dt;
+        d.vx *= 1 - 2 * dt;
+        d.x += d.vx * dt;
+        d.neckL += (0 - d.neckL) * Math.min(1, dt * 18);
+        if (A) d.ax = A.cx + d.u * A.w * 0.8, d.top = A.bottom;
+        d.a = Math.max(0, 1 - (d.y - (d.top ?? d.y)) / (95 * Math.sqrt(s)));
+        if (d.a <= 0) this.list.splice(i, 1);
+      }
+    }
+  }
+  /** Push metaball primitives (drop + neck) into out, offset by (ox, oy). */
+  prims(out, ox = 0, oy = 0) {
+    for (const d of this.list) {
+      const r = d.r * (d.fall ? 0.35 + 0.65 * d.a : 1);
+      if (r < 0.3) continue;
+      out.push({ x: d.x + ox, y: d.y + oy, r });
+      const len = d.fall ? d.neckL : d.L;
+      const nr = Math.max(1, d.r * 0.75 * (1 - len / (26 * this.scale)));
+      const nx = d.ax ?? d.x, top = d.top ?? d.y;
+      if (len > 0.5) out.push({ x: nx + ox, y: top - 3 * this.scale + oy, x2: (d.fall ? nx : d.x) + ox, y2: top + len + oy, r: nr });
+    }
+    return out;
+  }
+  get busy() {
+    return this.list.length > 0;
+  }
+};
+var Trail = class {
+  /** sizes: radius of each droplet relative to the head. */
+  constructor(sizes = [0.78, 0.6, 0.44]) {
+    this.sizes = sizes;
+    this.pts = sizes.map(() => ({ x: 0, y: 0, vx: 0, vy: 0 }));
+    this.k = [240, 160, 110];
+    this.c = [19, 16, 13];
+  }
+  snap(x, y) {
+    for (const p of this.pts) p.x = x, p.y = y, p.vx = p.vy = 0;
+  }
+  /** Follow (x, y). m: material, scales the springs (gel = the reference). */
+  step(dt, x, y, m) {
+    const kk = m ? m.tension / 260 : 1, cc = m ? m.damping / 14 : 1;
+    this.hx = x;
+    this.hy = y;
+    this.pts.forEach((t, i) => {
+      const droop = Math.min(Math.abs(t.vx) / 160, 7);
+      const k = this.k[i] * kk, c = this.c[i] * cc;
+      t.vx += (k * (x - t.x) - c * t.vx) * dt;
+      t.x += t.vx * dt;
+      t.vy += (k * (y + droop - t.y) - c * t.vy) * dt;
+      t.y += t.vy * dt;
+    });
+  }
+  // A droplet only shows once it leaves the head: at rest the trail adds nothing, so the
+  // head keeps its own shape and size.
+  prims(out, r, ox = 0, oy = 0) {
+    this.pts.forEach((t, i) => {
+      const d = Math.hypot(t.x - (this.hx ?? t.x), t.y - (this.hy ?? t.y));
+      const k = Math.min(1, d / (r * 0.9));
+      if (k > 0.02) out.push({ x: t.x + ox, y: t.y + oy, r: r * this.sizes[i] * Math.sqrt(k) });
+    });
+    return out;
+  }
+  rest(x, y) {
+    return this.pts.every((t) => Math.abs(t.vx) < 2 && Math.abs(t.vy) < 2 && Math.abs(t.x - x) < 0.6 && Math.abs(t.y - y) < 1.5);
+  }
+};
+
+// src/core/edgedrips.js
+var FALL = 120;
+var EdgeDrips = class {
+  constructor(root, { every = [0.9, 2.2], max = 2 } = {}) {
+    this.canvas = document.createElement("canvas");
+    this.canvas.setAttribute("part", "drips");
+    this.canvas.style.cssText = "position:absolute;pointer-events:none;z-index:-2";
+    root.prepend(this.canvas);
+    this.field = new Field(this.canvas);
+    this.drips = new Drips({ every, max });
+    this.on = false;
+  }
+  /** Element size, and the margin the body may move into. */
+  resize(w, h, pad) {
+    this.pad = pad;
+    this.field.resize(w + pad * 2, h + pad + FALL);
+    this.canvas.style.left = this.canvas.style.top = -pad + "px";
+  }
+  /** A = { cx, bottom, w, vx } in element coordinates. */
+  step(dt, hovered, A) {
+    this.A = A;
+    this.drips.auto = hovered && !prefersReducedMotion();
+    this.drips.step(dt, A);
+  }
+  render(pal) {
+    const A = this.A, p = this.pad;
+    if (!A) return;
+    const prims = [];
+    if (this.drips.busy) {
+      prims.push({ x: A.cx - A.w * 0.42 + p, y: A.bottom - 9 + p, x2: A.cx + A.w * 0.42 + p, y2: A.bottom - 9 + p, r: 8.5 });
+      this.drips.prims(prims, p, p);
+    }
+    this.field.draw(prims, pal, { bevel: 5 });
+  }
+  get busy() {
+    return this.drips.busy || this.drips.auto;
+  }
+};
+
+// src/core/puffy.js
+function drawPuffy(ctx, path, pal, box, light = [0, 0], scale = 1) {
+  const { x, y, w, h } = box;
+  const C = pal.color, L = pal.light, D = pal.deep;
+  const body = ctx.createLinearGradient(0, y, 0, y + h);
+  body.addColorStop(0, rgba(mix(C, L, 0.22)));
+  body.addColorStop(0.55, rgba(C));
+  body.addColorStop(1, rgba(D));
+  ctx.fillStyle = body;
+  ctx.fill(path);
+  ctx.save();
+  ctx.clip(path);
+  const hole = new Path2D();
+  hole.rect(x - 400, y - 400, w + 800, h + 800);
+  hole.addPath(path);
+  const r = Math.min(w, h);
+  ctx.shadowColor = rgba(mix(D, [20, 0, 10], 0.45), 0.85);
+  ctx.shadowBlur = r * 0.28 * scale;
+  ctx.shadowOffsetX = -r * 0.06 * scale;
+  ctx.shadowOffsetY = -r * 0.14 * scale;
+  ctx.fillStyle = "#000";
+  ctx.fill(hole, "evenodd");
+  ctx.shadowColor = rgba(L, 0.9);
+  ctx.shadowBlur = r * 0.16 * scale;
+  ctx.shadowOffsetX = r * 0.03 * scale;
+  ctx.shadowOffsetY = r * 0.07 * scale;
+  ctx.fill(hole, "evenodd");
+  ctx.shadowColor = "transparent";
+  const sx = x + w * (0.3 + light[0] * 0.2), sy = y + h * (0.24 + light[1] * 0.12);
+  const rad = Math.max(w, h) * 0.32;
+  const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, rad);
+  g.addColorStop(0, "rgba(255,255,255,0.55)");
+  g.addColorStop(0.35, "rgba(255,255,255,0.14)");
+  g.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.ellipse(sx, sy, rad, rad * Math.min(0.55, h / w + 0.15), 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// src/components/button.js
+var PAD = 26;
+var GooButton = class extends GooElement {
+  static attrs = ["radius", "disabled", "href"];
+  static formAssociated = true;
+  setup() {
+    this.internals = this.attachInternals?.();
+    this.root.innerHTML = `<style>
+:host{position:relative;display:inline-grid;place-items:center;padding:.85em 1.55em;min-height:2.9em;box-sizing:border-box;
+  color:var(--goo-ink,#09090B);font:inherit;font-weight:650;line-height:1;cursor:pointer;user-select:none;
+  -webkit-user-select:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation;outline:none;isolation:isolate}
+:host([disabled]){opacity:.45;pointer-events:none}
+canvas{position:absolute;left:-${PAD}px;top:-${PAD}px;pointer-events:none;z-index:-1}
+.label{display:inline-flex;align-items:center;gap:.5em;white-space:nowrap;will-change:transform}
+</style><canvas part="goo"></canvas><span class="label" part="label"><slot></slot></span>`;
+    this.canvas = this.root.querySelector("canvas");
+    this.label = this.root.querySelector(".label");
+    this.body = new SoftBody(56);
+    this.edge = new EdgeDrips(this.root);
+    this.light = [0, 0];
+    if (!this.hasAttribute("tabindex")) this.tabIndex = 0;
+    if (!this.hasAttribute("role")) this.setAttribute("role", this.hasAttribute("href") ? "link" : "button");
+    const p = this.body.pointer;
+    this.addEventListener("pointerenter", (e) => {
+      p.t = 0;
+      this.track(e, p, PAD, PAD);
+      p.near = true;
+      this.wake();
+    });
+    this.addEventListener("pointermove", (e) => {
+      this.track(e, p, PAD, PAD);
+      this.light = [(p.x - PAD) / this.w - 0.5, (p.y - PAD) / this.h - 0.5];
+      this.wake();
+    });
+    this.addEventListener("pointerleave", () => {
+      p.near = false;
+      this.light = [0, 0];
+      this.wake();
+    });
+    this.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      this.setPointerCapture?.(e.pointerId);
+      this.body.press(true);
+      this.wake();
+    });
+    const up = () => {
+      if (!p.down) return;
+      this.body.press(false);
+      this.wake();
+    };
+    this.addEventListener("pointerup", up);
+    this.addEventListener("pointercancel", up);
+    this.addEventListener("keydown", (e) => {
+      if (e.repeat || e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      this.body.press(true);
+      this.wake();
+    });
+    this.addEventListener("keyup", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      up();
+      this.click();
+    });
+    this.addEventListener("focus", () => this.wake());
+    this.addEventListener("blur", () => this.wake());
+    this.addEventListener("click", () => {
+      if (this.hasAttribute("disabled")) return;
+      const href = this.getAttribute("href");
+      if (href) return void (location.href = href);
+      const form = this.internals?.form;
+      if (!form) return;
+      const type = this.getAttribute("type") || "submit";
+      if (type === "submit") form.requestSubmit();
+      else if (type === "reset") form.reset();
+    });
+  }
+  changed(name) {
+    if (name === "radius") this.layout();
+    if (name === "disabled") this.setAttribute("aria-disabled", this.hasAttribute("disabled"));
+  }
+  layout() {
+    const w = this.offsetWidth, h = this.offsetHeight;
+    if (!w || !h) return;
+    this.w = w;
+    this.h = h;
+    this.ctx = canvasCtx(this.canvas, w + PAD * 2, h + PAD * 2);
+    const r = parseFloat(this.getAttribute("radius"));
+    this.body.reach = Math.max(60, Math.min(w, h) * 1.6);
+    this.body.bulge = Math.min(10, h * 0.2);
+    this.body.shape(w, h, Number.isFinite(r) ? r : h * 0.42, PAD + w / 2, PAD + h / 2);
+    this.edge.resize(w, h, PAD);
+  }
+  step(dt) {
+    const b = this.body;
+    b.step(dt, this.mat);
+    this.edge.step(dt, b.pointer.near, { cx: b.center.x - PAD, bottom: b.center.y - PAD + this.h / 2 * b.sy.x, w: this.w * 0.8, vx: b.center.vx });
+  }
+  render() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const b = this.body;
+    ctx.clearRect(0, 0, this.w + PAD * 2, this.h + PAD * 2);
+    const path = b.path(new Path2D());
+    if (this.matches(":focus-visible")) {
+      ctx.lineWidth = 7;
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = rgba(this.pal.light);
+      ctx.stroke(path);
+    }
+    this.edge.render(this.pal);
+    drawPuffy(ctx, path, this.pal, { x: PAD, y: PAD, w: this.w, h: this.h }, this.light);
+    const dx = b.center.x - (PAD + this.w / 2), dy = b.center.y - (PAD + this.h / 2);
+    this.label.style.transform = `translate(${dx.toFixed(2)}px,${dy.toFixed(2)}px) scale(${b.sx.x.toFixed(4)},${b.sy.x.toFixed(4)})`;
+  }
+  settled() {
+    return this.body.settled() && !this.edge.busy;
+  }
+};
+define("goo-button", GooButton);
+
+// src/components/cursor.js
+var SELECTOR = "a,button,input,select,textarea,label,[role=button],[data-goo-magnet],goo-button,goo-slider,goo-toggle,goo-card,goo-nav a";
+var GooCursor = class extends GooElement {
+  static attrs = ["size", "hide-native", "magnet"];
+  setup() {
+    this.root.innerHTML = `<style>
+:host{position:fixed;inset:0;pointer-events:none;z-index:2147483000;contain:strict}
+canvas{position:absolute;left:0;top:0}
+</style><canvas part="goo"></canvas>`;
+    this.field = new Field(this.root.querySelector("canvas"));
+    this.balls = Array.from({ length: 5 }, () => ({ s: new Spring2(-100, -100), r: new Spring(0) }));
+    this.ptr = { x: -100, y: -100, in: false, down: false };
+    this.coarse = matchMedia("(pointer: coarse)");
+    const move = (e) => {
+      if (e.pointerType === "touch") return;
+      const first = !this.ptr.in;
+      this.ptr.x = e.clientX;
+      this.ptr.y = e.clientY;
+      this.ptr.in = true;
+      if (first) for (const b of this.balls) b.s.snap(e.clientX, e.clientY);
+      this.aim();
+    };
+    this._on = [
+      ["pointermove", move],
+      ["pointerdown", (e) => (this.ptr.down = true, move(e))],
+      ["pointerup", (e) => (this.ptr.down = false, move(e))],
+      ["pointerover", (e) => (this.over = e.target.closest?.(this.getAttribute("magnet") || SELECTOR), this.aim())],
+      ["pointerout", (e) => !e.relatedTarget && (this.ptr.in = false, this.aim())],
+      ["scroll", () => this.aim()]
+    ];
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    for (const [t, f] of this._on) addEventListener(t, f, { passive: true, capture: true });
+    this.changed("hide-native");
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    for (const [t, f] of this._on) removeEventListener(t, f, { capture: true });
+    this._style?.remove();
+  }
+  changed(name) {
+    if (name !== "hide-native") return;
+    const on = this.hasAttribute("hide-native") && !this.coarse.matches;
+    if (on && !this._style) {
+      this._style = document.createElement("style");
+      this._style.textContent = "*,*::before,*::after{cursor:none!important}";
+      document.head.append(this._style);
+    } else if (!on && this._style) {
+      this._style.remove();
+      this._style = null;
+    }
+  }
+  layout() {
+    this.field.resize(innerWidth, innerHeight);
+  }
+  aim() {
+    const p = this.ptr, R = parseFloat(this.getAttribute("size")) || 11;
+    let tx = p.x, ty = p.y, grow = 1;
+    if (this.over && this.over.isConnected) {
+      const r = this.over.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const pull = Math.min(0.3, 60 / Math.max(r.width, 1));
+      tx += (cx - tx) * pull;
+      ty += (cy - ty) * pull;
+      grow = 1.6;
+    }
+    if (p.down) grow *= 0.65;
+    if (!p.in || this.coarse.matches) grow = 0;
+    const head = this.balls[0];
+    head.s.set(tx, ty);
+    head.r.target = R * grow;
+    this.balls.forEach((b, i) => i && (b.r.target = R * grow * (1 - i * 0.16) * (grow > 1.5 ? 0.55 : 1)));
+    this.wake();
+  }
+  step(dt) {
+    const m = this.mat;
+    const [head] = this.balls;
+    const kh = m.tension * 5;
+    head.s.step(dt, m, kh, 2 * Math.sqrt(kh * m.mass) * 0.75);
+    for (let i = 1; i < this.balls.length; i++) {
+      const b = this.balls[i], prev = this.balls[i - 1];
+      b.s.set(prev.s.x, prev.s.y + Math.min(Math.abs(b.s.vx) / 160, 7) * 0.6);
+      const k = m.tension * 4.5 / (1 + i * 0.25);
+      b.s.step(dt, m, k, 2 * Math.sqrt(k * m.mass) * (0.55 + m.damping / 60));
+    }
+    for (const b of this.balls) b.r.step(dt, m, m.tension * 1.5, m.damping * 1.1);
+  }
+  render() {
+    const B = this.balls;
+    const prims = B.map((b) => ({ x: b.s.x, y: b.s.y, r: Math.max(0, b.r.x) }));
+    for (let i = 1; i < B.length; i++) {
+      const a = B[i - 1], b = B[i];
+      const len = Math.hypot(a.s.x - b.s.x, a.s.y - b.s.y);
+      const r = Math.min(a.r.x, b.r.x) * 0.55 * Math.max(0, 1 - len / 160);
+      if (r > 0.4) prims.push({ x: a.s.x, y: a.s.y, x2: b.s.x, y2: b.s.y, r });
+    }
+    this.field.draw(prims, this.pal, { bevel: 8 });
+  }
+  settled() {
+    return this.balls.every((b) => b.s.rest(0.05) && b.r.rest(0.01));
+  }
+};
+define("goo-cursor", GooCursor);
+
+// src/components/slider.js
+var PX = 30;
+var PT = 64;
+var PB = 110;
+var GooSlider = class extends GooElement {
+  static attrs = ["min", "max", "step", "value", "show-value", "disabled"];
+  static formAssociated = true;
+  setup() {
+    this.internals = this.attachInternals?.();
+    this.root.innerHTML = `<style>
+:host{position:relative;display:block;height:44px;min-width:120px;touch-action:none;cursor:grab;outline:none;
+  -webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+:host(:active){cursor:grabbing}
+:host([disabled]){opacity:.45;pointer-events:none}
+.track{position:absolute;left:0;right:0;top:50%;height:6px;margin-top:-3px;border-radius:6px;
+  background:var(--goo-track,rgba(242,234,240,.14))}
+:host(:focus-visible) .track{box-shadow:0 0 0 2px var(--goo-light,#F5A5D1)}
+canvas{position:absolute;left:-${PX}px;top:-${PT}px;pointer-events:none}
+.val{position:absolute;left:0;top:0;min-width:2.4em;text-align:center;font:700 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+  color:var(--goo-ink,#09090B);pointer-events:none;opacity:0;font-variant-numeric:tabular-nums;white-space:nowrap}
+</style><div class="track" part="track"></div><canvas part="goo"></canvas><span class="val" part="value"></span>`;
+    this.field = new Field(this.root.querySelector("canvas"));
+    this.out = this.root.querySelector(".val");
+    this.hx = new Spring(0);
+    this.trail = new Trail([0.7, 0.52, 0.36]);
+    this.drips = new Drips({ max: 2, every: [1.1, 2.4] });
+    this.hr = new Spring(12);
+    this.by = new Spring(0);
+    this.ready = false;
+    this.setAttribute("role", "slider");
+    if (!this.hasAttribute("tabindex")) this.tabIndex = 0;
+    this._v = parseFloat(this.getAttribute("value"));
+    this.hovered = false;
+    this.dragging = false;
+    this.addEventListener("pointerenter", () => (this.hovered = true, this.aim()));
+    this.addEventListener("pointerleave", () => (this.hovered = false, this.aim()));
+    this.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      this.setPointerCapture(e.pointerId);
+      this.dragging = true;
+      this.focus({ preventScroll: true });
+      this.fromPointer(e);
+    });
+    this.addEventListener("pointermove", (e) => this.dragging && this.fromPointer(e));
+    const end = () => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      this.aim();
+      this.emit("change");
+    };
+    this.addEventListener("focus", () => this.aim());
+    this.addEventListener("blur", () => this.aim());
+    this.addEventListener("pointerup", end);
+    this.addEventListener("pointercancel", end);
+    this.addEventListener("keydown", (e) => {
+      const st = this.stepSize || (this.max - this.min) / 100;
+      const big = (this.max - this.min) / 10;
+      const map = { ArrowRight: st, ArrowUp: st, ArrowLeft: -st, ArrowDown: -st, PageUp: big, PageDown: -big };
+      let v = this.value;
+      if (e.key in map) v += map[e.key];
+      else if (e.key === "Home") v = this.min;
+      else if (e.key === "End") v = this.max;
+      else return;
+      e.preventDefault();
+      this.value = v;
+      this.emit("input");
+      this.emit("change");
+    });
+  }
+  get min() {
+    return parseFloat(this.getAttribute("min")) || 0;
+  }
+  get max() {
+    const v = parseFloat(this.getAttribute("max"));
+    return Number.isFinite(v) ? v : 100;
+  }
+  get stepSize() {
+    return parseFloat(this.getAttribute("step")) || 0;
+  }
+  get value() {
+    const v = Number.isFinite(this._v) ? this._v : (this.min + this.max) / 2;
+    return this.clampValue(v);
+  }
+  set value(v) {
+    this._v = this.clampValue(+v);
+    this.sync();
+  }
+  clampValue(v) {
+    const { min, max, stepSize } = this;
+    if (stepSize) v = min + Math.round((v - min) / stepSize) * stepSize;
+    v = Math.min(max, Math.max(min, v));
+    return +v.toFixed(10);
+  }
+  changed(name, val) {
+    if (name === "value") {
+      this._v = parseFloat(val);
+    }
+    this.sync();
+  }
+  emit(type) {
+    this.dispatchEvent(new Event(type, { bubbles: true }));
+  }
+  fromPointer(e) {
+    const r = this.getBoundingClientRect();
+    const t = (e.clientX - r.left - this.r0) / (r.width - 2 * this.r0);
+    const before = this.value;
+    this._v = this.clampValue(this.min + Math.min(1, Math.max(0, t)) * (this.max - this.min));
+    this.sync();
+    if (this.value !== before) this.emit("input");
+  }
+  sync() {
+    const v = this.value;
+    this.setAttribute("aria-valuemin", this.min);
+    this.setAttribute("aria-valuemax", this.max);
+    this.setAttribute("aria-valuenow", v);
+    this.internals?.setFormValue?.(String(v));
+    const dec = Math.max(0, -Math.floor(Math.log10(this.stepSize || 1)));
+    this.out.textContent = this.getAttribute("format") ? this.getAttribute("format").replace("{v}", v.toFixed(dec)) : v.toFixed(dec);
+    this.aim();
+  }
+  aim() {
+    if (!this.w) return;
+    const t = (this.value - this.min) / (this.max - this.min || 1);
+    this.hx.target = this.r0 + t * (this.w - 2 * this.r0);
+    this.hr.target = this.dragging ? 15 : this.hovered || this.matches(":focus-visible") ? 13.5 : 12;
+    this.by.target = this.hasAttribute("show-value") && (this.dragging || this.matches(":focus-visible")) ? -36 : 0;
+    if (!this.ready) {
+      this.ready = true;
+      this.hx.snap();
+      this.trail.snap(this.hx.x, this.h / 2);
+    }
+    this.wake();
+  }
+  layout() {
+    const w = this.offsetWidth, h = this.offsetHeight;
+    if (!w || !h) return;
+    this.w = w;
+    this.h = h;
+    this.r0 = 12;
+    this.field.resize(w + PX * 2, h + PT + PB);
+    this.sync();
+  }
+  step(dt) {
+    const m = this.mat;
+    this.hx.step(dt, m);
+    this.trail.step(dt, this.hx.x, this.h / 2, m);
+    this.drips.auto = (this.dragging || this.hovered) && !prefersReducedMotion();
+    this.drips.step(dt, { cx: this.hx.x, bottom: this.h / 2 + this.hr.x * 0.9, w: this.hr.x * 1.1, vx: this.hx.v });
+    this.hr.step(dt, m, m.tension * 1.4, m.damping);
+    this.by.step(dt, m, m.tension * 0.9, m.damping * 0.8);
+  }
+  render() {
+    if (!this.w) return;
+    const cy = this.h / 2 + PT, x = this.hx.x + PX;
+    const prims = [
+      { x: PX + 2, y: cy, x2: x, y2: cy, r: 4 },
+      { x, y: cy, r: this.hr.x }
+    ];
+    this.trail.prims(prims, this.hr.x, PX, PT);
+    this.drips.prims(prims, PX, PT);
+    const lift = -this.by.x;
+    if (lift > 1) prims.push({ x, y: cy - lift, r: 6 + Math.min(1, lift / 30) * 9 });
+    this.field.draw(prims, this.pal, { bevel: 7 });
+    const show = Math.max(0, Math.min(1, (lift - 16) / 16));
+    this.out.style.opacity = show;
+    this.out.style.transform = `translate(${(this.hx.x - this.out.offsetWidth / 2).toFixed(1)}px,${(this.h / 2 - lift - 6).toFixed(1)}px)`;
+  }
+  settled() {
+    if (this.drips.busy || this.drips.auto) return false;
+    return this.hx.rest(0.02) && this.trail.rest(this.hx.x, this.h / 2) && this.hr.rest() && this.by.rest();
+  }
+};
+define("goo-slider", GooSlider);
+
+// src/components/toggle.js
+var P = 14;
+var GooToggle = class extends GooElement {
+  static attrs = ["checked", "disabled"];
+  static formAssociated = true;
+  setup() {
+    this.internals = this.attachInternals?.();
+    this.root.innerHTML = `<style>
+:host{position:relative;display:inline-block;width:60px;height:34px;vertical-align:middle;cursor:pointer;outline:none;
+  -webkit-tap-highlight-color:transparent;touch-action:manipulation}
+:host([disabled]){opacity:.45;pointer-events:none}
+canvas{position:absolute;left:-${P}px;top:-${P}px;pointer-events:none}
+.ring{position:absolute;inset:-4px;border-radius:99px;box-shadow:0 0 0 2px var(--goo-light,#F5A5D1);opacity:0}
+:host(:focus-visible) .ring{opacity:1}
+</style><span class="ring"></span><canvas part="track"></canvas><canvas part="knob"></canvas>`;
+    const [a, b] = this.root.querySelectorAll("canvas");
+    this.track = new Field(a);
+    this.knob = new Field(b);
+    this.head = new Spring(0);
+    this.tail = new Spring(0);
+    this.kr = new Spring(0);
+    this.trail = new Trail([0.75, 0.55, 0.4]);
+    this.setAttribute("role", "switch");
+    if (!this.hasAttribute("tabindex")) this.tabIndex = 0;
+    this.addEventListener("click", () => this.toggle());
+    this.addEventListener("keydown", (e) => {
+      if (e.key !== " " && e.key !== "Enter") return;
+      e.preventDefault();
+      this.toggle();
+    });
+    this.addEventListener("pointerdown", () => (this.pressed = true, this.aim()));
+    const up = () => (this.pressed = false, this.aim());
+    this.addEventListener("pointerup", up);
+    this.addEventListener("pointerleave", up);
+  }
+  get checked() {
+    return this.hasAttribute("checked");
+  }
+  set checked(v) {
+    this.toggleAttribute("checked", !!v);
+  }
+  toggle() {
+    if (this.hasAttribute("disabled")) return;
+    this.checked = !this.checked;
+    this.dispatchEvent(new Event("input", { bubbles: true }));
+    this.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  changed() {
+    this.aim();
+  }
+  layout() {
+    const w = this.offsetWidth, h = this.offsetHeight;
+    if (!w || !h) return;
+    this.w = w;
+    this.h = h;
+    this._off = this._knob = null;
+    this.track.resize(w + P * 2, h + P * 2);
+    this.knob.resize(w + P * 2, h + P * 2);
+    this.first = true;
+    this.aim();
+  }
+  aim() {
+    if (!this.w) return;
+    this.setAttribute("aria-checked", this.checked);
+    this.internals?.setFormValue?.(this.checked ? this.getAttribute("value") || "on" : null);
+    const r = this.h / 2, kr = r - 5;
+    const x = this.checked ? this.w - r : r;
+    this.head.target = this.tail.target = x;
+    this.kr.target = this.pressed ? kr * 0.82 : kr;
+    if (this.first) {
+      this.first = false;
+      this.head.snap();
+      this.tail.snap();
+      this.kr.snap();
+      this.trail.snap(x, this.h / 2);
+    }
+    this.wake();
+  }
+  step(dt) {
+    const m = this.mat;
+    this.head.step(dt, m, m.tension * 1.6, m.damping * 1.1);
+    this.tail.step(dt, m, m.tension * 0.55, m.damping * 0.75);
+    this.kr.step(dt, m, m.tension * 1.5, m.damping);
+    this.trail.step(dt, this.head.x, this.h / 2, m);
+  }
+  render() {
+    if (!this.w) return;
+    const r = this.h / 2, cy = r + P;
+    const t = Math.max(0, Math.min(1, (this.head.x - r) / (this.w - 2 * r || 1)));
+    const cs = this._cs ||= getComputedStyle(this);
+    const off = this._off ||= parseColor(cs.getPropertyValue("--goo-off").trim() || "#3A2732");
+    const on = this.pal.color;
+    const pal = this.pal;
+    const tp = { color: mix(off, on, t), light: mix(off, pal.light, 0.3 + t * 0.7), deep: mix(off, pal.deep, t), ink: pal.ink };
+    const stretch = Math.abs(this.head.x - this.tail.x);
+    this.track.draw(
+      [
+        { x: P + r, y: cy, x2: P + this.w - r, y2: cy, r },
+        { x: P + (this.head.x + this.tail.x) / 2, y: cy, r: r * 0.55 + stretch * 0.08 }
+      ],
+      tp,
+      { bevel: 9 }
+    );
+    const knob = this._knob ||= parseColor(cs.getPropertyValue("--goo-knob").trim() || "#F2EAF0");
+    const kp = { color: knob, light: [255, 255, 255, 1], deep: mix(knob, pal.deep, 0.35), ink: pal.ink };
+    const kr = this.kr.x;
+    this.knob.draw(this.trail.prims([{ x: P + this.head.x, y: cy, r: kr }], kr, P, P), kp, { bevel: 7 });
+  }
+  settled() {
+    return this.head.rest() && this.tail.rest() && this.kr.rest() && this.trail.rest(this.head.x, this.h / 2);
+  }
+};
+define("goo-toggle", GooToggle);
+
+// src/components/blob.js
+var GooBlob = class extends GooElement {
+  static attrs = ["count", "idle"];
+  setup() {
+    this.root.innerHTML = `<style>
+:host{position:relative;display:block;width:320px;height:320px;touch-action:none;cursor:grab;-webkit-tap-highlight-color:transparent}
+:host(:active){cursor:grabbing}
+canvas{position:absolute;left:0;top:0;pointer-events:none}
+</style><canvas part="goo"></canvas>`;
+    this.field = new Field(this.root.querySelector("canvas"));
+    this.balls = [];
+    this.probe = { s: new Spring2(), r: new Spring(0) };
+    this.ptr = { x: 0, y: 0, in: false };
+    this.t = Math.random() * 100;
+    this.drips = new Drips({ max: 2, every: [2.2, 4.5] });
+    this._move = (e) => this.move(e);
+    this._out = (e) => !e.relatedTarget && (this.ptr.in = false, this.wake());
+    this.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      this.move(e);
+      this.setPointerCapture(e.pointerId);
+      this.down = { x: this.ptr.x, y: this.ptr.y, t: performance.now() };
+      let best = null, bd = Infinity;
+      for (const b of this.balls) {
+        const d = Math.hypot(b.s.x - this.ptr.x, b.s.y - this.ptr.y) - b.r;
+        if (d < bd) bd = d, best = b;
+      }
+      if (best && bd < this.R * 0.3) this.grab = best;
+      this.wake();
+    });
+    const up = () => {
+      if (!this.down) return;
+      const moved = Math.hypot(this.ptr.x - this.down.x, this.ptr.y - this.down.y);
+      if (moved < 6 && performance.now() - this.down.t < 350) this.splash(this.ptr.x, this.ptr.y);
+      else if (this.grab) this.drip(2);
+      this.grab = null;
+      this.down = null;
+      this.wake();
+    };
+    this.addEventListener("pointerup", up);
+    this.addEventListener("pointercancel", up);
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    addEventListener("pointermove", this._move, { passive: true });
+    document.addEventListener("pointerout", this._out);
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    removeEventListener("pointermove", this._move);
+    document.removeEventListener("pointerout", this._out);
+  }
+  changed(name) {
+    if (name === "count") this.layout();
+  }
+  move(e) {
+    if (!this.w || e.pointerType === "touch" && !this.down) return;
+    const r = this.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const near = Math.hypot(x - this.w / 2, y - this.h / 2) < this.R * 3.4;
+    if (!near && !this.ptr.in) return;
+    this.ptr.x = x;
+    this.ptr.y = y;
+    this.ptr.in = near || !!this.down;
+    this.wake();
+  }
+  /** Make n drops bead under the goo now. */
+  drip(n = 1) {
+    if (prefersReducedMotion()) return;
+    for (let i = 0; i < n; i++) this.drips.spawn(this.anchor());
+    this.wake();
+  }
+  // The lowest point of the goo: drops hang from there.
+  anchor() {
+    let low = null;
+    for (const b of this.balls) if (!low || b.s.y + b.r > low.s.y + low.r) low = b;
+    return low && { cx: low.s.x, bottom: low.s.y + low.r * 0.92, w: low.r * 1.3, vx: low.s.vx };
+  }
+  /** Throw the goo outward from a point. */
+  splash(x = this.w / 2, y = this.h / 2, force = 1) {
+    for (const b of this.balls) {
+      const dx = b.s.x - x, dy = b.s.y - y, d = Math.hypot(dx, dy) || 1;
+      const k = force * 900 / (1 + d / this.R);
+      b.s.vx += dx / d * k;
+      b.s.vy += dy / d * k;
+    }
+    this.drip(2);
+    this.wake();
+  }
+  layout() {
+    const w = this.offsetWidth, h = this.offsetHeight;
+    if (!w || !h) return;
+    this.w = w;
+    this.h = h;
+    const R = this.R = Math.min(w, h) * 0.3;
+    this.P = Math.ceil(Math.min(w, h) * 0.5);
+    this.field.quality = Math.min(1, Math.sqrt(7e4 / (w * h)) / Math.min(globalThis.devicePixelRatio || 1, 1.5));
+    const PB2 = this.P + Math.ceil(R * 1.4);
+    this.field.resize(w + this.P * 2, h + this.P + PB2);
+    this.field.canvas.style.left = this.field.canvas.style.top = -this.P + "px";
+    this.drips.scale = Math.max(1, R / 30);
+    const n = Math.max(2, Math.min(16, parseInt(this.getAttribute("count")) || 7));
+    const cx = w / 2, cy = h / 2;
+    const old = this.balls;
+    this.balls = [];
+    for (let i = 0; i < n; i++) {
+      const a = i / (n - 1) * Math.PI * 2 + 0.4;
+      const ring = i === 0 ? 0 : R * (0.56 + 0.2 * Math.sin(i * 2.3));
+      const b = {
+        ax: cx + Math.cos(a) * ring,
+        ay: cy + Math.sin(a) * ring * 0.85,
+        r: i === 0 ? R * 0.6 : R * (0.3 + 0.11 * Math.cos(i * 1.7)),
+        s: old[i]?.s || new Spring2(cx, cy),
+        f: [0.6 + Math.random() * 0.5, 0.5 + Math.random() * 0.5, Math.random() * 6, Math.random() * 6]
+      };
+      this.balls.push(b);
+    }
+    this.wake();
+  }
+  step(dt) {
+    const m = this.mat, R = this.R, p = this.ptr;
+    this.t += dt;
+    const idle2 = this.hasAttribute("idle") ? R * 0.1 : 0;
+    const cx = this.w / 2, cy = this.h / 2;
+    const dist = Math.hypot(p.x - cx, p.y - cy);
+    const near = p.in ? Math.max(0, 1 - (dist - R) / (R * 1.6)) : 0;
+    for (const b of this.balls) {
+      let tx = b.ax, ty = b.ay;
+      if (idle2) {
+        tx += Math.sin(this.t * b.f[0] + b.f[2]) * idle2;
+        ty += Math.cos(this.t * b.f[1] + b.f[3]) * idle2;
+      }
+      if (near > 0 && m.stick > 0) {
+        const bd = Math.hypot(p.x - b.ax, p.y - b.ay) || 1;
+        const w = near * Math.max(0, 1 - bd / (R * 2.6));
+        tx += (p.x - b.ax) * w * 0.22 * m.stick;
+        ty += (p.y - b.ay) * w * 0.22 * m.stick;
+      }
+      let k = m.tension * 0.55, c = m.damping * 0.8;
+      if (b === this.grab) {
+        tx = p.x;
+        ty = p.y;
+        k = m.tension * 0.9;
+        if (Math.hypot(p.x - b.ax, p.y - b.ay) > R * 1.9 / Math.sqrt(m.stick)) this.grab = null, this.drip(1);
+      }
+      b.s.set(tx, ty);
+      b.s.step(dt, m, k, c);
+    }
+    const reach = Math.min(dist, R * 1.08) / (dist || 1);
+    const qx = cx + (p.x - cx) * reach, qy = cy + (p.y - cy) * reach;
+    this.probe.s.set(qx, qy);
+    if (this.probe.r.x < 0.5) this.probe.s.snap(qx, qy);
+    this.probe.s.step(dt, m, m.tension * 3, m.damping * 1.5);
+    this.probe.r.target = p.in && !this.grab ? R * 0.34 * near * Math.min(1.4, m.stick) : 0;
+    this.probe.r.step(dt, m, m.tension, m.damping);
+    this.drips.auto = this.hasAttribute("idle") && !prefersReducedMotion();
+    this.drips.step(dt, this.anchor());
+  }
+  render() {
+    if (!this.w) return;
+    if (this.hasAttribute("idle") && !this.ptr.in && !this.grab && !this.drips.busy && (this._skip = !this._skip)) return;
+    const P2 = this.P;
+    const prims = this.balls.map((b) => ({ x: b.s.x + P2, y: b.s.y + P2, r: b.r }));
+    if (this.probe.r.x > 0.5) prims.push({ x: this.probe.s.x + P2, y: this.probe.s.y + P2, r: this.probe.r.x });
+    this.drips.prims(prims, P2, P2);
+    const p = this.ptr;
+    const light = p.in ? [(p.x / this.w - 0.5) * 1.2, (p.y / this.h - 0.5) * 1.2] : null;
+    this.field.draw(prims, this.pal, { bevel: this.R * 0.45, light });
+  }
+  settled() {
+    if (this.hasAttribute("idle") || this.grab) return false;
+    return !this.drips.busy && this.balls.every((b) => b.s.rest(0.05)) && this.probe.r.rest(0.05);
+  }
+};
+define("goo-blob", GooBlob);
+
+// src/components/card.js
+var INSET = 9;
+var PAD2 = 28;
+var GooCard = class extends GooElement {
+  static attrs = ["radius", "tilt"];
+  setup() {
+    this.root.innerHTML = `<style>
+:host{position:relative;display:flow-root;perspective:900px;isolation:isolate;-webkit-tap-highlight-color:transparent}
+.body{position:relative;height:calc(100% + ${PAD2 * 2}px);margin:-${PAD2}px;box-sizing:border-box;padding:calc(1.3em + ${INSET + PAD2}px);
+  background:var(--goo-surface,var(--goo-color,#FF168D));color:var(--goo-ink,#09090B);will-change:transform,clip-path;
+  transform-origin:50% 50%}
+.gloss{position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(150px 115px at var(--gx,30%) var(--gy,18%),rgba(255,226,241,.24),rgba(255,214,236,.1) 45%,rgba(255,214,236,0)),
+  radial-gradient(90% 70% at 70% 110%,rgba(0,0,0,.18),rgba(0,0,0,0) 60%)}
+</style><div class="body" part="body"><slot></slot><span class="gloss" part="gloss"></span></div>`;
+    this.el = this.root.querySelector(".body");
+    this.body = new SoftBody(72);
+    this.edge = new EdgeDrips(this.root, { every: [1.4, 3], max: 2 });
+    this.body.squash = [1.012, 0.975];
+    this.body.dent = 10;
+    this.body.plop = 35;
+    this.rx = new Spring(0);
+    this.ry = new Spring(0);
+    this.light = [0.3, 0.18];
+    this.glow = [0.3, 0.18];
+    const p = this.body.pointer;
+    this.addEventListener("pointerenter", (e) => {
+      p.t = 0;
+      this.track(e, p, PAD2, PAD2);
+      p.near = true;
+      this.wake();
+    });
+    this.addEventListener("pointermove", (e) => {
+      this.track(e, p, PAD2, PAD2);
+      const tilt = parseFloat(this.getAttribute("tilt"));
+      const deg = Number.isFinite(tilt) ? tilt : 7;
+      const u = (p.x - PAD2) / this.w - 0.5, v = (p.y - PAD2) / this.h - 0.5;
+      this.ry.target = u * deg * Math.min(1.5, this.mat.stick);
+      this.rx.target = -v * deg * Math.min(1.5, this.mat.stick);
+      this.light = [u + 0.5, v + 0.5];
+      this.wake();
+    });
+    this.addEventListener("pointerleave", () => {
+      p.near = false;
+      this.rx.target = this.ry.target = 0;
+      this.light = [0.3, 0.18];
+      this.wake();
+    });
+    this.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      this.body.press(true);
+      this.wake();
+    });
+    const up = () => p.down && (this.body.press(false), this.wake());
+    this.addEventListener("pointerup", up);
+    this.addEventListener("pointercancel", up);
+  }
+  changed() {
+    this.layout();
+  }
+  layout() {
+    const w = this.offsetWidth, h = this.offsetHeight;
+    if (!w || !h) return;
+    this.w = w;
+    this.h = h;
+    const r = parseFloat(this.getAttribute("radius"));
+    this.body.reach = Math.max(90, Math.min(w, h) * 0.6);
+    this.body.bulge = INSET - 1;
+    this.body.shape(w - INSET * 2, h - INSET * 2, Number.isFinite(r) ? r : 26, w / 2 + PAD2, h / 2 + PAD2);
+    this.edge.resize(w, h, 0);
+  }
+  step(dt) {
+    const m = this.mat;
+    const b = this.body;
+    b.step(dt, m);
+    this.edge.step(dt, b.pointer.near, { cx: b.center.x - PAD2, bottom: b.center.y - PAD2 + (this.h - INSET * 2) / 2 * b.sy.x, w: (this.w - INSET * 2) * 0.8, vx: b.center.vx });
+    this.rx.step(dt, m, m.tension * 0.5, m.damping * 0.9);
+    this.ry.step(dt, m, m.tension * 0.5, m.damping * 0.9);
+    const k = 1 - Math.exp(-dt * 9);
+    this.glow[0] += (this.light[0] - this.glow[0]) * k;
+    this.glow[1] += (this.light[1] - this.glow[1]) * k;
+  }
+  render() {
+    if (!this.w) return;
+    const b = this.body;
+    this.edge.render(this.pal);
+    this.el.style.clipPath = `path('${b.path()}')`;
+    this.el.style.transform = `rotateX(${this.rx.x.toFixed(3)}deg) rotateY(${this.ry.x.toFixed(3)}deg) scale(${b.sx.x.toFixed(4)},${b.sy.x.toFixed(4)})`;
+    this.el.style.setProperty("--gx", (PAD2 + this.glow[0] * this.w).toFixed(1) + "px");
+    this.el.style.setProperty("--gy", (PAD2 + this.glow[1] * this.h).toFixed(1) + "px");
+  }
+  settled() {
+    return this.body.settled() && !this.edge.busy && this.rx.rest() && this.ry.rest() && Math.abs(this.light[0] - this.glow[0]) + Math.abs(this.light[1] - this.glow[1]) < 2e-3;
+  }
+};
+define("goo-card", GooCard);
+
+// src/core/texture.js
+var cache2 = /* @__PURE__ */ new Map();
+var textureDefaults = {
+  width: 420,
+  // tile size in CSS px
+  height: 166,
+  scale: 2,
+  // noise cells across the tile: lower = bigger swirls
+  warp: 1.4,
+  // how much the noise bends itself: 0 = plain clouds, 3+ = marbled liquid
+  octaves: 3,
+  relief: 1.1,
+  // bump strength: flat paint ... deep folds
+  shine: 1,
+  // specular streaks
+  seed: 13,
+  low: 0.25,
+  // height under which it is all fold
+  high: 0.85,
+  // height over which it is all crest
+  light: "#FFE6F3",
+  // ridges
+  color: "#FF7DC0",
+  // body
+  deep: "#B0005F"
+  // folds
+};
+function liquidTexture(opts = {}) {
+  const o = { ...textureDefaults, ...opts };
+  const key = JSON.stringify(o);
+  if (!cache2.has(key)) cache2.set(key, new Promise((res) => idle(() => res(render(o)))));
+  return cache2.get(key);
+}
+function idle(fn) {
+  (globalThis.requestIdleCallback || ((f) => setTimeout(f, 1)))(fn, { timeout: 400 });
+}
+function render(o) {
+  const W = Math.round(o.width), H = Math.round(o.height);
+  const P2 = Math.max(1, Math.round(o.scale));
+  const PY = Math.max(1, Math.round(o.scale * o.height / o.width));
+  const perm = new Uint8Array(512);
+  let s = o.seed * 9301 + 49297;
+  for (let i = 0; i < 256; i++) perm[i] = i;
+  for (let i = 255; i > 0; i--) {
+    s = (s * 9301 + 49297) % 233280;
+    const j = Math.floor(s / 233280 * (i + 1));
+    [perm[i], perm[j]] = [perm[j], perm[i]];
+  }
+  for (let i = 0; i < 256; i++) perm[256 + i] = perm[i];
+  const val = new Float32Array(256);
+  for (let i = 0; i < 256; i++) val[i] = perm[i] / 255;
+  const noise = (x, y, px, py) => {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const fx = x - xi, fy = y - yi;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const x0 = (xi % px + px) % px, x1 = (x0 + 1) % px;
+    const y0 = (yi % py + py) % py, y1 = (y0 + 1) % py;
+    const a = val[perm[perm[x0] + y0]], b = val[perm[perm[x1] + y0]];
+    const c = val[perm[perm[x0] + y1]], d2 = val[perm[perm[x1] + y1]];
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d2) * ux * uy;
+  };
+  const fbm = (x, y) => {
+    let v = 0, amp = 0.5, f = 1, norm = 0;
+    for (let i = 0; i < o.octaves; i++) {
+      v += amp * noise(x * f, y * f, P2 * f, PY * f);
+      norm += amp;
+      amp *= 0.5;
+      f *= 2;
+    }
+    return v / norm;
+  };
+  const h = new Float32Array(W * H);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const u = x / W * P2, v = y / H * PY;
+      const qx = fbm(u + 0, v + 0), qy = fbm(u + 5.2, v + 1.3);
+      const rx = fbm(u + o.warp * qx + 1.7, v + o.warp * qy + 9.2);
+      const ry = fbm(u + o.warp * qx + 8.3, v + o.warp * qy + 2.8);
+      h[y * W + x] = fbm(u + o.warp * rx, v + o.warp * ry);
+    }
+  const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  const L = hex(o.light), C = hex(o.color), D = hex(o.deep);
+  let lx = -0.5, ly = -0.6, lz = 0.62;
+  const il = 1 / Math.hypot(lx, ly, lz);
+  lx *= il;
+  ly *= il;
+  lz *= il;
+  let hx = lx, hy = ly, hz = lz + 1;
+  const ih = 1 / Math.hypot(hx, hy, hz);
+  hx *= ih;
+  hy *= ih;
+  hz *= ih;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(W, H);
+  const d = img.data;
+  const k = o.relief * W * 0.06;
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const at = (xx, yy) => h[(yy + H) % H * W + (xx + W) % W];
+      const dx = (at(x + 1, y) - at(x - 1, y)) * k, dy = (at(x, y + 1) - at(x, y - 1)) * k;
+      const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const nx = -dx * inv, ny = -dy * inv, nz = inv;
+      const diff = Math.max(0, nx * lx + ny * ly + nz * lz);
+      let sp = Math.max(0, nx * hx + ny * hy + nz * hz);
+      sp = sp ** 28 * o.shine;
+      const hv = h[y * W + x];
+      let ht = (hv - o.low) / (o.high - o.low);
+      ht = ht < 0 ? 0 : ht > 1 ? 1 : ht * ht * (3 - 2 * ht);
+      const t = Math.min(1, (0.35 + 0.65 * ht) * (0.45 + diff * 0.75));
+      let r = D[0] + (C[0] - D[0]) * t, g = D[1] + (C[1] - D[1]) * t, b = D[2] + (C[2] - D[2]) * t;
+      const rim = (1 - nz) * 0.5;
+      r += (L[0] - r) * rim;
+      g += (L[1] - g) * rim;
+      b += (L[2] - b) * rim;
+      r += (255 - r) * sp;
+      g += (255 - g) * sp;
+      b += (255 - b) * sp;
+      const i = (y * W + x) * 4;
+      d[i] = r;
+      d[i + 1] = g;
+      d[i + 2] = b;
+      d[i + 3] = 255;
+    }
+  ctx.putImageData(img, 0, 0);
+  return new Promise((res) => canvas.toBlob((bl) => res(URL.createObjectURL(bl)), "image/png"));
+}
+
+// src/components/nav.js
+var rnd2 = (a, b) => a + Math.random() * (b - a);
+var uid = 0;
+var GooNav = class extends GooElement {
+  static attrs = ["no-hover", "no-drip", "still", "texture"];
+  setup() {
+    const id = "goo-nav-f" + uid++;
+    this.root.innerHTML = `<style>
+:host{position:relative;display:inline-flex;align-items:center;gap:2px;padding:5px;isolation:isolate;
+  --goo-veil:rgba(255,128,196,.8)}
+svg{position:absolute;width:0;height:0}
+.goo{position:absolute;inset:0;filter:url(#${id});pointer-events:none;z-index:-1}
+.goo i{position:absolute;left:0;top:0;display:block;will-change:transform;
+  background:linear-gradient(var(--goo-veil),var(--goo-veil)),var(--goo-texture,var(--goo-color,#FF168D)) center/420px auto}
+.goo .blob,.goo .tail{border-radius:999px}
+.goo .tail{background-position:0 0,40% 50%}
+.goo .drip{border-radius:50% 50% 50% 50%/42% 42% 58% 58%;transform-origin:50% 30%}
+.goo .neck{border-radius:40% 40% 999px 999px}
+::slotted(*){position:relative;padding:.62em 1.15em;border-radius:99px;color:inherit;text-decoration:none;
+  white-space:nowrap;transition:color .15s;outline:none}
+::slotted([data-goo-on]){color:var(--goo-ink,#09090B)}
+::slotted(:focus-visible){box-shadow:0 0 0 2px var(--goo-light,#F5A5D1)}
+</style><svg aria-hidden="true" focusable="false"><filter id="${id}" x="-20%" y="-50%" width="140%" height="420%" color-interpolation-filters="sRGB">
+<feGaussianBlur in="SourceGraphic" stdDeviation="6.5" result="b"/>
+<feColorMatrix in="b" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 19 -8" result="g"/>
+<feBlend in="SourceGraphic" in2="g"/></filter></svg>
+<div class="goo" part="goo" aria-hidden="true"><i class="tail"></i><i class="tail"></i><i class="tail"></i><i class="blob"></i></div><slot></slot>`;
+    this.layer = this.root.querySelector(".goo");
+    this.P = this.layer.querySelector(".blob");
+    this.tails = [...this.layer.querySelectorAll(".tail")];
+    this.s = { x: 0, vx: 0, w: 0, vw: 0, sy: 1, vsy: 0 };
+    this.tl = this.tails.map(() => ({ x: 0, y: 0, vx: 0, vy: 0 }));
+    this.drops = [];
+    this.B = { cx: 0, cy: 0, w: 0, h: 0, vx: 0 };
+    this.t = Math.random() * 100;
+    this.wait = 0.9;
+    this.T = null;
+    this.addEventListener("pointerover", (e) => {
+      if (this.hasAttribute("no-hover")) return;
+      const a = this.item(e.target);
+      if (a) this.moveTo(a);
+    });
+    this.addEventListener("pointerleave", () => this.moveTo(this.active()));
+    this.addEventListener("focusin", (e) => {
+      const a = this.item(e.target);
+      if (a) this.moveTo(a);
+    });
+    this.addEventListener("focusout", (e) => !this.contains(e.relatedTarget) && this.moveTo(this.active()));
+    this.addEventListener("click", (e) => {
+      const a = this.item(e.target);
+      if (a) this.select(a);
+    });
+    this.root.querySelector("slot").addEventListener("slotchange", () => this.layout());
+    this._store = () => this.store();
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    addEventListener("pagehide", this._store);
+    this.texture();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    removeEventListener("pagehide", this._store);
+  }
+  changed(name) {
+    if (name === "texture") this.texture();
+  }
+  /** texture="none": plain color. A --goo-texture set in CSS wins over the generated one. */
+  texture() {
+    if (this.getAttribute("texture") === "none") return this.layer.style.setProperty("--goo-texture", "none");
+    this.layer.style.removeProperty("--goo-texture");
+    if (getComputedStyle(this).getPropertyValue("--goo-texture").trim()) return;
+    liquidTexture().then((url) => this.getAttribute("texture") !== "none" && this.layer.style.setProperty("--goo-texture", `url(${url})`));
+  }
+  get key() {
+    return "goo-nav:" + (this.id || "default");
+  }
+  store() {
+    try {
+      sessionStorage.setItem(this.key, JSON.stringify({ x: this.s.x, w: this.s.w }));
+    } catch {
+    }
+  }
+  item(t) {
+    while (t && t.parentElement !== this) t = t.parentElement;
+    return t || null;
+  }
+  items() {
+    return [...this.children].filter((c) => c.offsetWidth);
+  }
+  active() {
+    const it = this.items();
+    return it.find((a) => a.matches("[data-goo-active],[aria-current=page],.active")) || it[0];
+  }
+  /** Make an item the current one. */
+  select(a) {
+    for (const c of this.children) c.removeAttribute("data-goo-active");
+    a.setAttribute("data-goo-active", "");
+    this.moveTo(a);
+    this.store();
+    this.dispatchEvent(new CustomEvent("goo-select", { detail: { item: a, index: this.items().indexOf(a) }, bubbles: true }));
+  }
+  moveTo(a) {
+    if (!a || !this.w) return;
+    this.target = a;
+    this.T = { x: a.offsetLeft, y: a.offsetTop, w: a.offsetWidth, h: a.offsetHeight };
+    this.wake();
+  }
+  layout() {
+    const w = this.offsetWidth, h = this.offsetHeight;
+    if (!w || !h) return;
+    const first = !this.w;
+    this.w = w;
+    this.h = h;
+    this.centers = this.items().map((l) => [l, l.offsetLeft + l.offsetWidth / 2]);
+    this.moveTo(this.target?.isConnected ? this.target : this.active());
+    if (first && this.T) {
+      const s = this.s, T = this.T;
+      let from = null;
+      try {
+        from = JSON.parse(sessionStorage.getItem(this.key) || "null");
+      } catch {
+      }
+      if (prefersReducedMotion()) from = null;
+      s.x = from ? from.x : T.x;
+      s.w = from ? from.w : T.w;
+      s.sy = 1;
+      for (const t of this.tl) t.x = s.x + s.w / 2, t.y = T.y + T.h / 2, t.vx = t.vy = 0;
+    }
+  }
+  // ---- Physics ---------------------------------------------------------------------------
+  step(dt) {
+    const T = this.T;
+    if (!T) return;
+    const m = this.mat, s = this.s;
+    const kk = m.tension / 260, cc = m.damping / 14, im = 1 / m.mass;
+    this.t += dt;
+    if (prefersReducedMotion()) {
+      s.x = T.x;
+      s.w = T.w;
+      s.sy = 1;
+      s.vx = s.vw = s.vsy = 0;
+      for (const t of this.tl) t.x = s.x + s.w / 2, t.y = T.y + T.h / 2, t.vx = t.vy = 0;
+      for (const d of this.drops) d.el.remove(), d.neck.remove();
+      this.drops.length = 0;
+      return;
+    }
+    s.vx += (150 * kk * (T.x - s.x) - 15 * cc * s.vx) * im * dt;
+    s.x += s.vx * dt;
+    s.vw += (190 * kk * (T.w - s.w) - 18 * cc * s.vw) * im * dt;
+    s.w += s.vw * dt;
+    const speed = Math.min(Math.abs(s.vx) / 1900, 0.55);
+    s.vsy += (320 * kk * (1 - speed * 0.6 - s.sy) - 6.5 * cc * s.vsy) * im * dt;
+    s.sy += s.vsy * dt;
+    const cx = s.x + s.w / 2, cy = T.y + T.h / 2;
+    const kT = [240, 160, 110], cT = [19, 16, 13];
+    this.tl.forEach((t, i) => {
+      const droop = Math.min(Math.abs(t.vx) / 160, 7);
+      t.vx += (kT[i] * kk * (cx - t.x) - cT[i] * cc * t.vx) * dt;
+      t.x += t.vx * dt;
+      t.vy += (kT[i] * kk * (cy + droop - t.y) - cT[i] * cc * t.vy) * dt;
+      t.y += t.vy * dt;
+    });
+    this.stepDrops(dt);
+  }
+  addDrop() {
+    const B = this.B;
+    if (this.drops.length > 2) return;
+    const el = document.createElement("i"), neck = document.createElement("i");
+    el.className = "drip";
+    neck.className = "neck";
+    this.layer.append(neck, el);
+    el.style.borderRadius = `${rnd2(42, 58)}% ${rnd2(42, 58)}% ${rnd2(44, 56)}% ${rnd2(44, 56)}% / ${rnd2(36, 48)}% ${rnd2(36, 48)}% ${rnd2(52, 64)}% ${rnd2(52, 64)}%`;
+    const u = rnd2(-0.32, 0.32);
+    this.drops.push({ el, neck, u, x: B.cx + u * B.w, vx: 0, L: 0, vL: 0, y: 0, vy: 0, r: 2, rMax: rnd2(5.5, 8), neckL: 0, fall: false, a: 1, tw: rnd2(-0.25, 0.25) });
+  }
+  stepDrops(dt) {
+    const B = this.B;
+    if (!this.hasAttribute("no-drip") && !this.hasAttribute("still")) {
+      this.wait -= dt;
+      if (this.wait <= 0) {
+        this.wait = rnd2(1.6, 3.8);
+        if (B.w) this.addDrop();
+      }
+    }
+    const bottom = B.cy + B.h / 2;
+    for (let i = this.drops.length - 1; i >= 0; i--) {
+      const d = this.drops[i];
+      if (!d.fall) {
+        const ax = B.cx + d.u * B.w * 0.8;
+        d.vx += (95 * (ax - d.x) - 8 * d.vx) * dt;
+        d.x += d.vx * dt;
+        d.r = Math.min(d.rMax, d.r + dt * 3.2);
+        const Lt = d.r * 0.9 + (d.r / d.rMax) ** 3 * 13;
+        d.vL += (60 * (Lt - d.L) - 5 * d.vL) * dt;
+        d.L += d.vL * dt;
+        d.y = bottom + d.L - d.r * 0.6;
+        if (d.r >= d.rMax && d.L > Lt - 0.6 && Math.random() < dt * 2.5 || Math.abs(d.x - ax) > 16) {
+          d.fall = true;
+          d.vy = Math.max(d.vL, 20);
+          d.vx = d.vx * 0.6 + B.vx * 0.15;
+          d.neckL = d.L;
+        }
+      } else {
+        d.vy += 1500 * dt;
+        d.y += d.vy * dt;
+        d.vx *= 1 - 2 * dt;
+        d.x += d.vx * dt;
+        d.neckL += (0 - d.neckL) * Math.min(1, dt * 18);
+        d.a = Math.max(0, 1 - (d.y - bottom) / 95);
+        if (d.a <= 0) {
+          d.el.remove();
+          d.neck.remove();
+          this.drops.splice(i, 1);
+        }
+      }
+    }
+  }
+  // ---- Paint -----------------------------------------------------------------------------
+  render() {
+    const T = this.T;
+    if (!T) return;
+    if (this.lazy && (this._skip = !this._skip)) return;
+    const s = this.s, B = this.B, P2 = this.P;
+    const stretch = 1 + (1 - s.sy) * 1.3;
+    const w = s.w * stretch, h = T.h * s.sy;
+    const cx = s.x + s.w / 2, cy = T.y + T.h / 2;
+    B.cx = cx;
+    B.cy = cy;
+    B.w = w;
+    B.h = h;
+    B.vx = s.vx;
+    this.paintDrops();
+    P2.style.width = w + "px";
+    P2.style.height = h + "px";
+    P2.style.transform = `translate(${cx - w / 2}px, ${cy - h / 2}px)`;
+    const v = Math.max(-1, Math.min(1, s.vx / 1300)), av = Math.abs(v);
+    const r0 = h / 2, wob = Math.max(-0.35, Math.min(0.35, (s.sy - 1) * 3.5 + s.vsy * 0.012));
+    const lead = r0 * (1 + 1.1 * av), trail = r0 * (1 - 0.35 * av);
+    const rL = Math.min(w / 2, v > 0 ? trail : lead), rR = Math.min(w / 2, v > 0 ? lead : trail);
+    const still = this.hasAttribute("still");
+    const n = (i) => still ? 0 : 0.13 * (Math.sin(this.t * (0.9 + i * 0.37) + i * 1.7) * 0.6 + Math.sin(this.t * (1.6 + i * 0.23) + i * 4.1) * 0.4);
+    P2.style.borderRadius = `${rL * (1 + wob + n(0))}px ${rR * (1 - wob + n(1))}px ${rR * (1 + wob + n(2))}px ${rL * (1 - wob + n(3))}px / ${r0 * (1 - wob * 0.6 + n(4))}px ${r0 * (1 + wob * 0.6 + n(5))}px ${r0 * (1 - wob * 0.6 + n(6))}px ${r0 * (1 + wob * 0.6 + n(7))}px`;
+    for (const [l, c] of this.centers || []) l.toggleAttribute("data-goo-on", Math.abs(c - cx) < w / 2 - 6);
+    const dT = [0.78, 0.6, 0.44];
+    this.tails.forEach((el, i) => {
+      const d = T.h * dT[i], t = this.tl[i];
+      el.style.width = el.style.height = d + "px";
+      el.style.transform = `translate(${t.x - d / 2}px, ${t.y - d / 2}px)`;
+    });
+  }
+  paintDrops() {
+    const B = this.B, bottom = B.cy + B.h / 2;
+    for (const d of this.drops) {
+      const sy = d.fall ? 1 + Math.min(d.vy / 900, 0.7) : 1 + d.L / 40, sx = 1 / Math.sqrt(sy);
+      const D = d.r * 2;
+      d.el.style.width = d.el.style.height = D + "px";
+      d.el.style.opacity = d.a;
+      d.el.style.transform = `translate(${d.x - d.r}px, ${d.y - d.r}px) rotate(${(d.tw + d.vx / 400).toFixed(3)}rad) scale(${sx}, ${sy})`;
+      const len = d.fall ? d.neckL : d.L, nw = Math.max(2, d.r * 1.5 * (1 - len / 26));
+      const nx = d.fall ? B.cx + d.u * B.w * 0.8 : d.x;
+      d.neck.style.width = nw + "px";
+      d.neck.style.height = Math.max(0, len + 4) + "px";
+      d.neck.style.transform = `translate(${nx - nw / 2}px, ${bottom - 6}px)`;
+    }
+  }
+  // Alive by default: it breathes and drips like a real drop. `still` lets it sleep.
+  settled() {
+    if (!this.T) return true;
+    const s = this.s, T = this.T;
+    const rest = !this.drops.length && Math.abs(T.x - s.x) < 0.3 && Math.abs(s.vx) < 2 && Math.abs(T.w - s.w) < 0.3 && Math.abs(s.vsy) < 0.02 && Math.abs(1 - s.sy) < 4e-3 && this.tl.every((t) => Math.abs(t.vx) < 2 && Math.abs(s.x + s.w / 2 - t.x) < 0.6);
+    if (rest && !this.lazy) this.store();
+    this.lazy = rest;
+    if (this.hasAttribute("still") || prefersReducedMotion()) return rest;
+    return false;
+  }
+};
+define("goo-nav", GooNav);
+
+// src/transition.js
+var KEY = "goo-transition";
+function transition(opts = {}) {
+  return run({ ...opts, phase: "cover" });
+}
+function reveal(opts = {}) {
+  return run({ ...opts, phase: "reveal" });
+}
+transition.links = function links(selector = "a[data-goo-transition]", opts = {}) {
+  const stored = sessionStorage.getItem(KEY);
+  if (stored) {
+    sessionStorage.removeItem(KEY);
+    reveal({ ...opts, color: opts.color || stored });
+  }
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest?.(selector);
+    if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (a.target && a.target !== "_self") return;
+    const url = new URL(a.href, location.href);
+    if (url.origin !== location.origin) return;
+    e.preventDefault();
+    transition({
+      ...opts,
+      onCover: () => {
+        sessionStorage.setItem(KEY, opts.color || readPalette(document.documentElement).css.color);
+        location.href = url.href;
+        return new Promise(() => {
+        });
+      }
+    });
+  });
+};
+transition.reveal = reveal;
+function run({ phase, onCover, color, viscosity = 1, zIndex = 2147483600 }) {
+  return new Promise((resolve) => {
+    const pal = readPalette(document.documentElement);
+    if (color) pal.color = parseColor(color);
+    const W = innerWidth, H = innerHeight;
+    if (prefersReducedMotion()) {
+      const veil = document.createElement("div");
+      veil.style.cssText = `position:fixed;inset:0;z-index:${zIndex};background:${rgba(pal.color)}`;
+      document.body.append(veil);
+      Promise.resolve(phase === "cover" ? onCover?.() : 0).then(() => (veil.remove(), resolve()));
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    canvas.style.cssText = `position:fixed;inset:0;width:100vw;height:100vh;z-index:${zIndex};pointer-events:auto;touch-action:none`;
+    document.body.append(canvas);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const n = Math.max(6, Math.ceil(W / 54) + 1);
+    const cw = W / (n - 1);
+    const cols = Array.from({ length: n }, (_, i) => ({
+      x: i * cw,
+      tip: phase === "reveal" ? H + 90 : -40,
+      tv: 0,
+      top: 0,
+      pv: 0,
+      mass: 0.7 + Math.random() * 0.8,
+      visc: (1.6 + Math.random() * 1.8) * viscosity,
+      delay: Math.random() * 0.16 + Math.abs(i - n / 2) / n * 0.08,
+      bulb: 0.5 + Math.random() * 0.5
+    }));
+    let stage = phase === "reveal" ? "drain" : "pour";
+    let t = 0;
+    const sim = {
+      visible: true,
+      step(dt) {
+        t += dt;
+        const g = 5200;
+        for (let i = 0; i < n; i++) {
+          const c = cols[i];
+          if (t < c.delay) continue;
+          const l = cols[Math.max(0, i - 1)], r = cols[Math.min(n - 1, i + 1)];
+          if (stage === "pour") {
+            const tension = ((l.tip + r.tip) / 2 - c.tip) * 26;
+            c.tv += ((g + tension) / c.mass - c.visc * c.tv) * dt;
+            c.tip += c.tv * dt;
+          } else if (stage === "drain") {
+            const tension = ((l.top + r.top) / 2 - c.top) * 26;
+            c.pv += ((g * 1.1 + tension) / c.mass - c.visc * 0.8 * c.pv) * dt;
+            c.top += c.pv * dt;
+            c.tip = Math.max(c.tip, c.top + 40) + c.pv * dt * 0.6;
+          }
+        }
+        if (stage === "pour" && cols.every((c) => c.tip > H + 60)) {
+          stage = "hold";
+          Promise.resolve(onCover?.()).then(() => {
+            stage = "drain";
+            t = 0;
+            for (const c of cols) c.delay = Math.random() * 0.12;
+            ticker.wake(sim);
+          });
+        }
+      },
+      render() {
+        ctx.clearRect(0, 0, W, H);
+        const body = ctx.createLinearGradient(0, 0, 0, H);
+        body.addColorStop(0, rgba(mix(pal.color, pal.light, 0.15)));
+        body.addColorStop(1, rgba(pal.deep));
+        const tips = cols.map((c) => [c.x, c.tip]);
+        const tops = cols.map((c) => [c.x, c.top]);
+        const p = new Path2D();
+        p.moveTo(-10, tops[0][1]);
+        curve(p, [[-10, tops[0][1]], ...tops, [W + 10, tops[n - 1][1]]], false);
+        p.lineTo(W + 10, tips[n - 1][1]);
+        curve(p, [[W + 10, tips[n - 1][1]], ...tips.slice().reverse(), [-10, tips[0][1]]], false);
+        p.closePath();
+        ctx.fillStyle = body;
+        ctx.fill(p);
+        for (let i = 0; i < n; i++) {
+          const c = cols[i], l = cols[Math.max(0, i - 1)], rr = cols[Math.min(n - 1, i + 1)];
+          if (c.tip < 0 || c.tip - c.top < 30 || c.tip < (l.tip + rr.tip) / 2 + 8) continue;
+          const r = cw * 0.36 * c.bulb;
+          ctx.beginPath();
+          ctx.arc(c.x, c.tip - r * 0.4, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.save();
+        ctx.clip(p);
+        ctx.strokeStyle = rgba(pal.light, 0.55);
+        ctx.lineWidth = 5;
+        ctx.filter = "blur(3px)";
+        const gl = new Path2D();
+        gl.moveTo(-10, tips[0][1] - 16);
+        curve(gl, [[-10, tips[0][1] - 16], ...tips.map(([x, y]) => [x, y - 16]), [W + 10, tips[n - 1][1] - 16]], false);
+        ctx.stroke(gl);
+        ctx.restore();
+      },
+      settled() {
+        if (stage === "drain" && cols.every((c) => c.top > H + 120)) {
+          ticker.remove(sim);
+          canvas.remove();
+          resolve();
+          return true;
+        }
+        return stage === "hold";
+      }
+    };
+    ticker.add(sim);
+  });
+}
+function curve(p, pts) {
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[Math.max(0, i - 1)], [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+    const [x3, y3] = pts[Math.min(pts.length - 1, i + 2)];
+    p.bezierCurveTo(x1 + (x2 - x0) / 6, y1 + (y2 - y0) / 6, x2 - (x3 - x1) / 6, y2 - (y3 - y1) / 6, x2, y2);
+  }
+}
+
+// src/index.js
+var version = "0.1.0";
+export {
+  Field,
+  GooBlob,
+  GooButton,
+  GooCard,
+  GooCursor,
+  GooElement,
+  GooNav,
+  GooSlider,
+  GooToggle,
+  SoftBody,
+  Spring,
+  Spring2,
+  defineMaterial,
+  liquidTexture,
+  materials,
+  prefersReducedMotion,
+  reveal,
+  textureDefaults,
+  ticker,
+  transition,
+  version
+};

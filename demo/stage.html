@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>goo.js stage</title>
+<link rel="icon" href="../assets/logo.svg">
+<!-- One component alone, centred. Used by scripts/record.mjs for the README previews. -->
+<style>
+  html,body{margin:0;height:100%;background:#09090B;color:#F2EAF0;font:16px/1.4 system-ui,sans-serif}
+  body{display:grid;place-items:center;overflow:hidden}
+  .row{display:flex;gap:28px;align-items:center}
+  goo-slider{width:300px}
+  goo-card{width:240px;height:150px}
+  goo-card h3{margin:0 0 .3em;font-size:22px}
+  goo-card p{margin:0;font-size:14px;opacity:.8}
+  goo-nav{color:#F2EAF0;font-weight:600}
+  .lbl{font:600 13px/1 ui-monospace,monospace;color:#F5A5D1;min-width:40px}
+</style>
+</head>
+<body>
+<main id="stage"></main>
+<script type="module">
+  import * as Goo from '../src/index.js';
+  window.Goo = Goo;
+  const c = new URLSearchParams(location.search).get('c') || 'button';
+  const m = new URLSearchParams(location.search).get('m') || 'gel';
+  const html = {
+    button: `<goo-button material="${m}">Press me</goo-button>`,
+    slider: `<goo-slider material="${m}" value="30" show-value></goo-slider>`,
+    toggle: `<div class="row"><goo-toggle material="${m}"></goo-toggle><goo-toggle material="${m}" checked></goo-toggle></div>`,
+    blob: `<goo-blob material="${m}" style="width:340px;height:300px"></goo-blob>`,
+    card: `<goo-card material="${m}"><h3>Soft card</h3><p>The edge is alive.</p></goo-card>`,
+    nav: `<goo-nav material="${m}"><a href="#">Home</a><a href="#">Roster</a><a href="#">Matches</a><a href="#">Stats</a></goo-nav>`,
+    cursor: `<goo-cursor material="${m}" hide-native></goo-cursor><div class="row"><goo-button>Hover</goo-button><a href="#" style="color:#F5A5D1">a link</a></div>`,
+    transition: `<goo-button id="go">Pour</goo-button>`,
+  }[c];
+  document.getElementById('stage').innerHTML = html;
+  document.getElementById('go')?.addEventListener('click', () => Goo.transition({ onCover: () => new Promise((r) => setTimeout(r, 250)) }));
+</script>
+</body>
+</html>

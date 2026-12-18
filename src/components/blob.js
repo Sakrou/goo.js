@@ -1,0 +1,208 @@
+// <goo-blob>: a lump of glossy goo made of metaballs on springs.
+// It reaches toward the pointer, a bit of it follows the cursor and pinches off.
+// Grab it and pull: the piece stretches, necks, snaps when pulled too far, and flies home.
+// A tap splashes it; it pulls itself back together. Drops bead under it and fall.
+// The goo is drawn on a canvas larger than the element: it never gets cut at the edges.
+
+import { GooElement, define } from '../core/element.js';
+import { Field } from '../core/field.js';
+import { Spring, Spring2 } from '../core/spring.js';
+import { Drips } from '../core/drips.js';
+import { prefersReducedMotion } from '../core/materials.js';
+
+export class GooBlob extends GooElement {
+  static attrs = ['count', 'idle'];
+
+  setup() {
+    this.root.innerHTML = `<style>
+:host{position:relative;display:block;width:320px;height:320px;touch-action:none;cursor:grab;-webkit-tap-highlight-color:transparent}
+:host(:active){cursor:grabbing}
+canvas{position:absolute;left:0;top:0;pointer-events:none}
+</style><canvas part="goo"></canvas>`;
+    this.field = new Field(this.root.querySelector('canvas'));
+    this.balls = [];
+    this.probe = { s: new Spring2(), r: new Spring(0) };
+    this.ptr = { x: 0, y: 0, in: false };
+    this.t = Math.random() * 100;
+    this.drips = new Drips({ max: 2, every: [2.2, 4.5] });
+    // The pointer is followed outside the element too: the goo reaches for it.
+    this._move = (e) => this.move(e);
+    this._out = (e) => !e.relatedTarget && ((this.ptr.in = false), this.wake());
+    this.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
+      this.move(e);
+      this.setPointerCapture(e.pointerId);
+      this.down = { x: this.ptr.x, y: this.ptr.y, t: performance.now() };
+      let best = null, bd = Infinity;
+      for (const b of this.balls) {
+        const d = Math.hypot(b.s.x - this.ptr.x, b.s.y - this.ptr.y) - b.r;
+        if (d < bd) (bd = d), (best = b);
+      }
+      if (best && bd < this.R * 0.3) this.grab = best;
+      this.wake();
+    });
+    const up = () => {
+      if (!this.down) return;
+      const moved = Math.hypot(this.ptr.x - this.down.x, this.ptr.y - this.down.y);
+      if (moved < 6 && performance.now() - this.down.t < 350) this.splash(this.ptr.x, this.ptr.y);
+      else if (this.grab) this.drip(2);
+      this.grab = null;
+      this.down = null;
+      this.wake();
+    };
+    this.addEventListener('pointerup', up);
+    this.addEventListener('pointercancel', up);
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    addEventListener('pointermove', this._move, { passive: true });
+    document.addEventListener('pointerout', this._out);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    removeEventListener('pointermove', this._move);
+    document.removeEventListener('pointerout', this._out);
+  }
+
+  changed(name) {
+    if (name === 'count') this.layout();
+  }
+
+  move(e) {
+    if (!this.w || e.pointerType === 'touch' && !this.down) return;
+    const r = this.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const near = Math.hypot(x - this.w / 2, y - this.h / 2) < this.R * 3.4;
+    if (!near && !this.ptr.in) return;
+    this.ptr.x = x;
+    this.ptr.y = y;
+    this.ptr.in = near || !!this.down;
+    this.wake();
+  }
+
+  /** Make n drops bead under the goo now. */
+  drip(n = 1) {
+    if (prefersReducedMotion()) return;
+    for (let i = 0; i < n; i++) this.drips.spawn(this.anchor());
+    this.wake();
+  }
+
+  // The lowest point of the goo: drops hang from there.
+  anchor() {
+    let low = null;
+    for (const b of this.balls) if (!low || b.s.y + b.r > low.s.y + low.r) low = b;
+    return low && { cx: low.s.x, bottom: low.s.y + low.r * 0.92, w: low.r * 1.3, vx: low.s.vx };
+  }
+
+  /** Throw the goo outward from a point. */
+  splash(x = this.w / 2, y = this.h / 2, force = 1) {
+    for (const b of this.balls) {
+      const dx = b.s.x - x, dy = b.s.y - y, d = Math.hypot(dx, dy) || 1;
+      const k = (force * 900) / (1 + d / this.R);
+      b.s.vx += (dx / d) * k;
+      b.s.vy += (dy / d) * k;
+    }
+    this.drip(2);
+    this.wake();
+  }
+
+  layout() {
+    const w = this.offsetWidth, h = this.offsetHeight;
+    if (!w || !h) return;
+    this.w = w;
+    this.h = h;
+    const R = (this.R = Math.min(w, h) * 0.3);
+    // Room around the element so the goo can spill out, more below for falling drops.
+    this.P = Math.ceil(Math.min(w, h) * 0.5);
+    // Big blobs render at a lower resolution: the shading is smooth anyway, and it keeps
+    // a hero-sized blob under ~4 ms a frame.
+    this.field.quality = Math.min(1, Math.sqrt(70000 / (w * h)) / Math.min(globalThis.devicePixelRatio || 1, 1.5));
+    const PB = this.P + Math.ceil(R * 1.4);
+    this.field.resize(w + this.P * 2, h + this.P + PB);
+    this.field.canvas.style.left = this.field.canvas.style.top = -this.P + 'px';
+    this.drips.scale = Math.max(1, R / 30);
+    const n = Math.max(2, Math.min(16, parseInt(this.getAttribute('count')) || 7));
+    const cx = w / 2, cy = h / 2;
+    const old = this.balls;
+    this.balls = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / (n - 1)) * Math.PI * 2 + 0.4;
+      const ring = i === 0 ? 0 : R * (0.56 + 0.2 * Math.sin(i * 2.3));
+      const b = {
+        ax: cx + Math.cos(a) * ring,
+        ay: cy + Math.sin(a) * ring * 0.85,
+        r: i === 0 ? R * 0.6 : R * (0.3 + 0.11 * Math.cos(i * 1.7)),
+        s: old[i]?.s || new Spring2(cx, cy),
+        f: [0.6 + Math.random() * 0.5, 0.5 + Math.random() * 0.5, Math.random() * 6, Math.random() * 6],
+      };
+      this.balls.push(b);
+    }
+    this.wake();
+  }
+
+  step(dt) {
+    const m = this.mat, R = this.R, p = this.ptr;
+    this.t += dt;
+    const idle = this.hasAttribute('idle') ? R * 0.1 : 0;
+    const cx = this.w / 2, cy = this.h / 2;
+    const dist = Math.hypot(p.x - cx, p.y - cy);
+    // The closer the pointer, the more the goo leans toward it.
+    const near = p.in ? Math.max(0, 1 - (dist - R) / (R * 1.6)) : 0;
+    for (const b of this.balls) {
+      let tx = b.ax, ty = b.ay;
+      if (idle) {
+        tx += Math.sin(this.t * b.f[0] + b.f[2]) * idle;
+        ty += Math.cos(this.t * b.f[1] + b.f[3]) * idle;
+      }
+      if (near > 0 && m.stick > 0) {
+        const bd = Math.hypot(p.x - b.ax, p.y - b.ay) || 1;
+        const w = near * Math.max(0, 1 - bd / (R * 2.6));
+        tx += (p.x - b.ax) * w * 0.22 * m.stick;
+        ty += (p.y - b.ay) * w * 0.22 * m.stick;
+      }
+      let k = m.tension * 0.55, c = m.damping * 0.8;
+      if (b === this.grab) {
+        tx = p.x;
+        ty = p.y;
+        k = m.tension * 0.9;
+        // Pulled too far: the neck snaps and the piece flies home.
+        if (Math.hypot(p.x - b.ax, p.y - b.ay) > R * 1.9 / Math.sqrt(m.stick)) (this.grab = null), this.drip(1);
+      }
+      b.s.set(tx, ty);
+      b.s.step(dt, m, k, c);
+    }
+    // A probe ball under the pointer: the goo reaches out and grabs the cursor.
+    // It reaches toward a far pointer, and sits under a close one.
+    const reach = Math.min(dist, R * 1.08) / (dist || 1);
+    const qx = cx + (p.x - cx) * reach, qy = cy + (p.y - cy) * reach;
+    this.probe.s.set(qx, qy);
+    if (this.probe.r.x < 0.5) this.probe.s.snap(qx, qy);
+    this.probe.s.step(dt, m, m.tension * 3, m.damping * 1.5);
+    this.probe.r.target = p.in && !this.grab ? R * 0.34 * near * Math.min(1.4, m.stick) : 0;
+    this.probe.r.step(dt, m, m.tension, m.damping);
+    this.drips.auto = this.hasAttribute('idle') && !prefersReducedMotion();
+    this.drips.step(dt, this.anchor());
+  }
+
+  render() {
+    if (!this.w) return;
+    // Just breathing, nobody around: half the frames are plenty.
+    if (this.hasAttribute('idle') && !this.ptr.in && !this.grab && !this.drips.busy && (this._skip = !this._skip)) return;
+    const P = this.P;
+    const prims = this.balls.map((b) => ({ x: b.s.x + P, y: b.s.y + P, r: b.r }));
+    if (this.probe.r.x > 0.5) prims.push({ x: this.probe.s.x + P, y: this.probe.s.y + P, r: this.probe.r.x });
+    this.drips.prims(prims, P, P);
+    const p = this.ptr;
+    const light = p.in ? [(p.x / this.w - 0.5) * 1.2, (p.y / this.h - 0.5) * 1.2] : null;
+    this.field.draw(prims, this.pal, { bevel: this.R * 0.45, light });
+  }
+
+  settled() {
+    if (this.hasAttribute('idle') || this.grab) return false;
+    return !this.drips.busy && this.balls.every((b) => b.s.rest(0.05)) && this.probe.r.rest(0.05);
+  }
+}
+
+define('goo-blob', GooBlob);

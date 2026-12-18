@@ -1,0 +1,14 @@
+{
+  "name": "goo-js",
+  "owner": { "name": "Sakrou", "url": "https://github.com/sakrou" },
+  "description": "goo.js: gooey UI with real physics.",
+  "plugins": [
+    {
+      "name": "goo",
+      "source": "./",
+      "description": "Add gooey, physics-driven UI elements (goo.js) to any web project.",
+      "category": "frontend",
+      "tags": ["ui", "animation", "web-components"]
+    }
+  ]
+}

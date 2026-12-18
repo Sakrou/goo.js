@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>goo.js · gooey UI with real physics</title>
+<meta name="description" content="Buttons, sliders, cards, cursors, blobs and transitions made of goo. Springs, mass, surface tension and metaballs, as zero-dependency Web Components.">
+<link rel="icon" href="../assets/logo.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="demo.css">
+</head>
+<body>
+
+<header class="top">
+  <a class="mark" href="#top" aria-label="goo.js"><img src="../assets/logo.svg" alt="" width="28" height="28"><span>goo.js</span></a>
+  <goo-nav class="menu" material="gel">
+    <a href="#bench" data-goo-active>Bench</a>
+    <a href="#materials">Materials</a>
+    <a href="#playground">Playground</a>
+    <a href="#install">Install</a>
+  </goo-nav>
+  <label class="cursor-switch"><span>Goo cursor</span><goo-toggle id="cursorToggle" aria-label="Goo cursor"></goo-toggle></label>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="hero-copy">
+      <p class="kicker">v0.1 · MIT · 0 dependencies</p>
+      <h1>goo<span>.js</span></h1>
+      <p class="lede">Interfaces that stick to your fingers. Buttons, sliders, cards and cursors made of goo, moved by springs, mass and surface tension. Not a single keyframe.</p>
+      <div class="hero-actions">
+        <goo-button id="pour" material="slime">Pour some goo</goo-button>
+        <code class="npm" id="npmLine">npm i goo.js</code>
+      </div>
+    </div>
+    <div class="hero-blob">
+      <goo-blob idle count="9" material="slime"></goo-blob>
+      <p class="hint">grab it, pull it, tap it</p>
+    </div>
+  </section>
+
+  <section id="bench" class="bench">
+    <div class="sec-head">
+      <h2>The bench</h2>
+      <p>Seven elements, one physics core. Every one of them is a real simulation stepped at 120 Hz, asleep the moment it comes to rest.</p>
+    </div>
+
+    <div class="grid">
+      <article class="spec">
+        <header><span class="no">01</span><code>&lt;goo-button&gt;</code></header>
+        <div class="stage"><goo-button>Press me</goo-button></div>
+        <p>A soft body of 56 point masses. It swells toward the pointer, gets dragged by its motion, squashes on press and jiggles back.</p>
+      </article>
+
+      <article class="spec">
+        <header><span class="no">02</span><code>&lt;goo-slider&gt;</code></header>
+        <div class="stage"><goo-slider value="40" show-value style="width:78%"></goo-slider></div>
+        <p>The handle is a drop on a spring, a lighter droplet trails it. Drag it fast: a bubble rises with the value inside.</p>
+      </article>
+
+      <article class="spec">
+        <header><span class="no">03</span><code>&lt;goo-toggle&gt;</code></header>
+        <div class="stage row"><goo-toggle aria-label="Demo toggle"></goo-toggle><goo-toggle checked aria-label="Demo toggle 2" material="slime"></goo-toggle><goo-toggle aria-label="Demo toggle 3" material="honey"></goo-toggle></div>
+        <p>Two metaballs per knob, a fast head and a slow tail. It stretches across the track and pulls itself back into a ball.</p>
+      </article>
+
+      <article class="spec tall">
+        <header><span class="no">04</span><code>&lt;goo-blob&gt;</code></header>
+        <div class="stage"><goo-blob count="6" material="gum" style="width:100%;height:240px"></goo-blob></div>
+        <p>Metaballs with a shaded field: a real distance to the edge gives every pixel a normal, lit like glossy gel.</p>
+      </article>
+
+      <article class="spec">
+        <header><span class="no">05</span><code>&lt;goo-card&gt;</code></header>
+        <div class="stage">
+          <goo-card class="demo-card">
+            <strong>Soft card</strong>
+            <span>The outline is a soft body used as a clip-path. Your content, living edge.</span>
+          </goo-card>
+        </div>
+        <p>It tilts on springs, the gloss follows the light, a press sends a ripple around the edge.</p>
+      </article>
+
+      <article class="spec">
+        <header><span class="no">06</span><code>&lt;goo-nav&gt;</code></header>
+        <div class="stage">
+          <goo-nav class="demo-nav"><a href="#bench">Roster</a><a href="#bench">Matches</a><a href="#bench">Stats</a><a href="#bench">Lab</a></goo-nav>
+        </div>
+        <p>A fast front, a slow back, a strand that thins as it stretches. Move fast and it drips.</p>
+      </article>
+
+      <article class="spec">
+        <header><span class="no">07</span><code>goo.transition()</code></header>
+        <div class="stage"><goo-button id="pour2" material="honey">Pour</goo-button></div>
+        <p>Viscous columns falling under gravity, coupled by surface tension. Swap the page while it is covered.</p>
+      </article>
+
+      <article class="spec">
+        <header><span class="no">08</span><code>&lt;goo-cursor&gt;</code></header>
+        <div class="stage row"><goo-toggle id="cursorToggle2" aria-label="Goo cursor"></goo-toggle><span class="small">turn it on, then shake the mouse</span></div>
+        <p>A chain of metaballs on springs. The faster you move, the longer it stretches. It swells and leans toward anything clickable.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="materials" class="materials">
+    <div class="sec-head">
+      <h2>Materials</h2>
+      <p>Five numbers decide how goo moves. Pick a preset, override any of them with an attribute.</p>
+    </div>
+    <goo-button id="shake" class="shake" material="gum">Splash all four</goo-button>
+    <div class="mats" id="mats"></div>
+  </section>
+
+  <section id="playground" class="playground">
+    <div class="sec-head">
+      <h2>Playground</h2>
+      <p>Tune the physics live. The code under the stage is what you paste.</p>
+    </div>
+    <div class="pg">
+      <div class="pg-stage">
+        <goo-nav id="pgPick" class="pg-pick">
+          <a href="#" data-c="button" data-goo-active>Button</a><a href="#" data-c="slider">Slider</a><a href="#" data-c="toggle">Toggle</a><a href="#" data-c="blob">Blob</a><a href="#" data-c="card">Card</a>
+        </goo-nav>
+        <div class="pg-live" id="pgLive"></div>
+        <pre class="pg-code"><code id="pgCode"></code></pre>
+        <goo-button id="copy" class="copy">Copy</goo-button>
+      </div>
+      <form class="pg-panel" id="pgForm">
+        <div class="field">
+          <span>Material</span>
+          <goo-nav id="pgMat" class="pg-mat">
+            <a href="#" data-m="gel" data-goo-active>gel</a><a href="#" data-m="slime">slime</a><a href="#" data-m="honey">honey</a><a href="#" data-m="gum">gum</a>
+          </goo-nav>
+        </div>
+        <label class="field"><span>tension</span><goo-slider name="tension" min="20" max="600" step="1" show-value></goo-slider></label>
+        <label class="field"><span>mass</span><goo-slider name="mass" min="0.2" max="4" step="0.1" show-value></goo-slider></label>
+        <label class="field"><span>damping</span><goo-slider name="damping" min="1" max="40" step="0.5" show-value></goo-slider></label>
+        <label class="field"><span>stick</span><goo-slider name="stick" min="0" max="3" step="0.1" show-value></goo-slider></label>
+        <label class="field"><span>surface</span><goo-slider name="surface" min="0" max="1.5" step="0.05" show-value></goo-slider></label>
+        <label class="field color"><span>color</span><input type="color" id="pgColor" value="#ff168d"></label>
+        <p class="zeta">damping ratio <b id="zeta">0.43</b> <i id="zetaWord">wobbly</i></p>
+      </form>
+    </div>
+  </section>
+
+  <section id="install" class="install">
+    <div class="sec-head">
+      <h2>Install</h2>
+      <p>Three ways in. Every element registers itself on import.</p>
+    </div>
+    <div class="ways">
+      <div class="way">
+        <h3>npm</h3>
+        <pre><code>npm i goo.js
+
+import 'goo.js';</code></pre>
+      </div>
+      <div class="way">
+        <h3>One script tag</h3>
+        <pre><code>&lt;script src="goo.min.js"&gt;&lt;/script&gt;
+&lt;goo-button&gt;Hi&lt;/goo-button&gt;</code></pre>
+      </div>
+      <div class="way">
+        <h3>Claude Code</h3>
+        <pre><code>/plugin marketplace add sakrou/goo.js
+/plugin install goo@goo-js</code></pre>
+        <p>Then ask: “make my buttons gooey”.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>goo.js · MIT · made by Sakrou</span>
+  <a href="https://github.com/sakrou/goo.js">GitHub</a>
+</footer>
+
+<script type="module" src="demo.js"></script>
+</body>
+</html>

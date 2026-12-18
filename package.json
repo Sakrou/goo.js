@@ -1,0 +1,53 @@
+{
+  "name": "goo.js",
+  "version": "0.1.0",
+  "description": "Gooey UI with real physics: springs, mass, surface tension and metaballs, as zero-dependency Web Components.",
+  "type": "module",
+  "main": "./dist/goo.js",
+  "module": "./dist/goo.js",
+  "unpkg": "./dist/goo.min.js",
+  "jsdelivr": "./dist/goo.min.js",
+  "exports": {
+    ".": "./dist/goo.js",
+    "./min": "./dist/goo.min.js",
+    "./src/*": "./src/*"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": true,
+  "scripts": {
+    "dev": "node scripts/serve.mjs",
+    "build": "node scripts/build.mjs",
+    "previews": "node scripts/record.mjs",
+    "check": "node scripts/check.mjs"
+  },
+  "keywords": [
+    "goo",
+    "gooey",
+    "metaballs",
+    "physics",
+    "spring",
+    "soft-body",
+    "web-components",
+    "animation",
+    "ui",
+    "blob",
+    "custom-elements"
+  ],
+  "author": "Sakrou",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sakrou/goo.js.git"
+  },
+  "homepage": "https://github.com/sakrou/goo.js#readme",
+  "bugs": "https://github.com/sakrou/goo.js/issues",
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "puppeteer-core": "^23.10.0"
+  }
+}

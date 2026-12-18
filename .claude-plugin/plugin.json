@@ -1,0 +1,11 @@
+{
+  "name": "goo",
+  "displayName": "goo.js",
+  "version": "0.1.0",
+  "description": "Gooey UI with real physics for any web project: buttons, sliders, toggles, cards, blobs, nav, cursor and page transitions made of springs, surface tension and metaballs.",
+  "author": { "name": "Sakrou", "url": "https://github.com/sakrou" },
+  "homepage": "https://github.com/sakrou/goo.js",
+  "repository": "https://github.com/sakrou/goo.js",
+  "license": "MIT",
+  "keywords": ["ui", "animation", "physics", "web-components", "metaballs", "goo"]
+}
