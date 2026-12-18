@@ -197,6 +197,11 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     for (const b of this.balls) sp = Math.max(sp, Math.hypot(b.s.vx, b.s.vy));
     const wt = prefersReducedMotion() ? 0 : Math.min(1, sp / 700);
     this.wob = (this.wob || 0) + (wt - (this.wob || 0)) * Math.min(1, dt * (wt > (this.wob || 0) ? 10 : m.damping * 0.2));
+    // The light leans toward the pointer, and glides there and back: reflections never jump.
+    const lt = p.in ? [Math.max(-1, Math.min(1, (p.x / this.w - 0.5) * 1.2)), Math.max(-1, Math.min(1, (p.y / this.h - 0.5) * 1.2))] : [0, 0];
+    const L = (this.lean ||= [0, 0]), lk = Math.min(1, dt * 4);
+    L[0] += (lt[0] - L[0]) * lk;
+    L[1] += (lt[1] - L[1]) * lk;
     this.drips.auto = this.hasAttribute('idle') && !prefersReducedMotion();
     this.drips.step(dt, this.anchor());
   }
@@ -209,8 +214,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     const prims = this.balls.map((b) => ({ x: b.s.x + P, y: b.s.y + P, r: b.r }));
     if (this.probe.r.x > 0.5) prims.push({ x: this.probe.s.x + P, y: this.probe.s.y + P, r: this.probe.r.x });
     this.drips.prims(prims, P, P);
-    const p = this.ptr;
-    const light = p.in ? [(p.x / this.w - 0.5) * 1.2, (p.y / this.h - 0.5) * 1.2] : null;
+    const light = this.lean;
     if (!this.gl) return this.field.draw(prims, this.pal, { bevel: this.R * 0.45, light });
     // A smooth union is leaner than a metaball field: balls a bit bigger, and an explicit
     // neck toward any piece pulled away, thinning as it stretches.
@@ -260,7 +264,8 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
 
   settled() {
     if (this.hasAttribute('idle') || this.grab) return false;
-    return !this.drips.busy && this.balls.every((b) => b.s.rest(0.05)) && this.probe.r.rest(0.05);
+    const L = this.lean || [0, 0];
+    return !this.drips.busy && this.balls.every((b) => b.s.rest(0.05)) && this.probe.r.rest(0.05) && Math.abs(L[0]) + Math.abs(L[1]) < 0.004;
   }
 }
 
