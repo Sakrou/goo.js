@@ -215,7 +215,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     const nb = this.balls.length;
     for (let i = 0; i < nb; i++) {
       const b = this.balls[i], q = prims[i];
-      q.r *= 1.22;
+      q.r *= 1.12;
       const d = Math.hypot(q.x - gx, q.y - gy), rest = this.R * 0.62;
       if (d > rest + this.R * 0.15) {
         const k = Math.max(0, 1 - (d - rest) / (this.R * 2.2 / Math.sqrt(this.mat.stick)));
@@ -226,7 +226,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
       const q = prims[nb];
       // Grows in smoothly (no needle while tiny), attached by a neck.
       const k = Math.min(1, Math.max(0, (q.r - this.R * 0.05) / (this.R * 0.15)));
-      q.r *= 1.22 * k * k * (3 - 2 * k);
+      q.r *= 1.12 * k * k * (3 - 2 * k);
       if (q.r > 1) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: q.r * 0.6 });
     }
     // Jelly: the candy material, tuned by the goo. High surface tension = smooth varnish
@@ -241,7 +241,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
         sheen: Math.min(1, Math.max(0.15, 1.25 - sf * 1.05)),
         clear: Math.min(1, 0.1 + sf * sf),
         size: R * (0.9 + 0.5 * m.mass),
-        blend: R * 0.55,
+        blend: R * 0.13,
         cx, cy,
         roll: [cy * roll + this.t * 0.04, cx * roll + this.t * 0.03],
         wobble: this.wob || 0,

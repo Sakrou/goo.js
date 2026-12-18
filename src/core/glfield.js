@@ -26,19 +26,19 @@ uniform vec3 uCen; uniform mat3 uRot;
 uniform sampler2D uSkin;
 uniform float uRipple;
 
-float smin(float a, float b, float k){ float h = max(k - abs(a - b), 0.) / k; return min(a, b) - h * h * k * .25; }
 float sdCap(vec3 p, vec4 s, float r){
   vec2 pa = p.xy - s.xy, ba = s.zw - s.xy;
   float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
   return length(vec3(pa - ba * h, p.z)) - r;
 }
+// Exponential smooth union: every shape blends with all its neighbours at once, with the
+// same softness, in any order. A pairwise smin with varying radii leaves sharp creases.
 float body(vec3 p){
-  float d = 1e5;
+  float s = 0.;
   for (int i = 0; i < ${MAX}; i++) { if (i >= uN) break;
-    float r = uR[i];
-    d = smin(d, sdCap(p, uP[i], r), min(uK, r * 1.6));
+    s += exp(-sdCap(p, uP[i], uR[i]) / uK);
   }
-  return d;
+  return -uK * log(max(s, 1e-30));
 }
 float map(vec3 p){
   float d = body(p);
@@ -70,7 +70,7 @@ void main(){
     float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
     near = min(near, length(pa - ba * h) - uR[i]);
   }
-  if (near > uK * .3 + 4.) discard;
+  if (near > uK * 3. + uRipple * .05 + 4.) discard;
   float d0 = map(vec3(xy, 0.));
   float px = 1. / uDpr;
   float alpha = clamp(.5 - d0 / px, 0., 1.);
@@ -254,7 +254,7 @@ export class GLField {
     const cx = Math.cos(ax), sx = Math.sin(ax), cy = Math.cos(ay), sy = Math.sin(ay);
     // Rotation about x then y (column major for GLSL).
     const rot = [cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy];
-    const blend = j.blend ?? top * 0.9;
+    const blend = j.blend ?? top * 0.35;
     gl.uniform2f(u.uRes, this.w, this.h);
     gl.uniform1f(u.uDpr, this.scale);
     gl.uniform1i(u.uN, n);

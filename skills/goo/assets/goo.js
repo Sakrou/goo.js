@@ -1788,19 +1788,19 @@ uniform vec3 uCen; uniform mat3 uRot;
 uniform sampler2D uSkin;
 uniform float uRipple;
 
-float smin(float a, float b, float k){ float h = max(k - abs(a - b), 0.) / k; return min(a, b) - h * h * k * .25; }
 float sdCap(vec3 p, vec4 s, float r){
   vec2 pa = p.xy - s.xy, ba = s.zw - s.xy;
   float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
   return length(vec3(pa - ba * h, p.z)) - r;
 }
+// Exponential smooth union: every shape blends with all its neighbours at once, with the
+// same softness, in any order. A pairwise smin with varying radii leaves sharp creases.
 float body(vec3 p){
-  float d = 1e5;
+  float s = 0.;
   for (int i = 0; i < ${MAX}; i++) { if (i >= uN) break;
-    float r = uR[i];
-    d = smin(d, sdCap(p, uP[i], r), min(uK, r * 1.6));
+    s += exp(-sdCap(p, uP[i], uR[i]) / uK);
   }
-  return d;
+  return -uK * log(max(s, 1e-30));
 }
 float map(vec3 p){
   float d = body(p);
@@ -1832,7 +1832,7 @@ void main(){
     float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
     near = min(near, length(pa - ba * h) - uR[i]);
   }
-  if (near > uK * .3 + 4.) discard;
+  if (near > uK * 3. + uRipple * .05 + 4.) discard;
   float d0 = map(vec3(xy, 0.));
   float px = 1. / uDpr;
   float alpha = clamp(.5 - d0 / px, 0., 1.);
@@ -2012,7 +2012,7 @@ var GLField = class _GLField {
     const ax = j.roll && j.roll[0] || 0, ay = j.roll && j.roll[1] || 0;
     const cx = Math.cos(ax), sx = Math.sin(ax), cy = Math.cos(ay), sy = Math.sin(ay);
     const rot = [cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy];
-    const blend = j.blend ?? top * 0.9;
+    const blend = j.blend ?? top * 0.35;
     gl.uniform2f(u.uRes, this.w, this.h);
     gl.uniform1f(u.uDpr, this.scale);
     gl.uniform1i(u.uN, n);
@@ -2217,7 +2217,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     const nb = this.balls.length;
     for (let i = 0; i < nb; i++) {
       const b = this.balls[i], q = prims[i];
-      q.r *= 1.22;
+      q.r *= 1.12;
       const d = Math.hypot(q.x - gx, q.y - gy), rest = this.R * 0.62;
       if (d > rest + this.R * 0.15) {
         const k = Math.max(0, 1 - (d - rest) / (this.R * 2.2 / Math.sqrt(this.mat.stick)));
@@ -2227,7 +2227,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     if (this.probe.r.x > 0.5) {
       const q = prims[nb];
       const k = Math.min(1, Math.max(0, (q.r - this.R * 0.05) / (this.R * 0.15)));
-      q.r *= 1.22 * k * k * (3 - 2 * k);
+      q.r *= 1.12 * k * k * (3 - 2 * k);
       if (q.r > 1) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: q.r * 0.6 });
     }
     const m = this.mat, sf = m.surface, R = this.R;
@@ -2240,7 +2240,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
         sheen: Math.min(1, Math.max(0.15, 1.25 - sf * 1.05)),
         clear: Math.min(1, 0.1 + sf * sf),
         size: R * (0.9 + 0.5 * m.mass),
-        blend: R * 0.55,
+        blend: R * 0.13,
         cx,
         cy,
         roll: [cy * roll + this.t * 0.04, cx * roll + this.t * 0.03],
