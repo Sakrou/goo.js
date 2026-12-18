@@ -11,6 +11,7 @@ export { transition, reveal } from './transition.js';
 export { materials, defineMaterial, prefersReducedMotion } from './core/materials.js';
 export { ticker } from './core/ticker.js';
 export { Field } from './core/field.js';
+export { GLField } from './core/glfield.js';
 export { liquidTexture, textureDefaults } from './core/texture.js';
 export { SoftBody } from './core/softbody.js';
 export { Spring, Spring2 } from './core/spring.js';

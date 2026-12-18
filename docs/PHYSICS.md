@@ -87,18 +87,18 @@ Anti-aliasing comes for free: alpha is `e + 0.5`, clamped, in pixels.
 
 ### Jelly shading (`goo-blob`)
 
-The blob goes further, with a candy material worked out per pixel (`src/core/jelly.js`), still in Canvas 2D:
+The blob is a real 3D surface, ray marched in a WebGL fragment shader (`src/core/glfield.js`). Each ball or capsule is a 3D signed distance; they merge with a smooth minimum, so the goo is one surface where no ball shows through. A piece pulled away keeps an explicit neck (a capsule from the centre) that thins as it stretches, then lets go. Each pixel marches straight down to the surface, takes the true normal there, and gets a candy material:
 
 - three lights: a warm key from the top left, a neon rim from behind (it only catches the edges), a soft fill in `--goo-light` from below;
 - a base layer with Lambert diffuse and GGX specular, a clearcoat varnish with Fresnel, a velvet sheen (Charlie distribution) at grazing angles, a touch of thin-film iridescence on the varnish edge;
 - a room around it: brighter above, with a soft box reflected up and to the left;
-- a skin: a tileable map of swirls (domain-warped noise) tints the body along a deep / mid / light ramp and roughens the hollows. The skin moves slower than the goo (heavier goo, slower), so the goo seems to roll;
-- ripples: shaking the goo sways the normals with crossed waves, the damping calms them down;
+- a skin: a tileable map of swirls (domain-warped noise) wrapped around the goo in 3D (triplanar), rotated with its position so it rolls (heavier goo, slower). It tints the body along a deep / mid / light ramp and roughens the hollows;
+- ripples: shaking the goo displaces the surface with crossed waves, the damping calms them down;
 - ACES filmic tone mapping, then sRGB.
 
 The finish comes from the material. High surface tension gives a smooth varnish (honey: roughness 0.06, full clearcoat); low surface tension gives a matte velvet (gum: rough, strong sheen, little varnish). The mass sets the size of the swirls.
 
-Everything that depends only on the skin value (albedo, roughness), the view angle (iridescence) or the light (half vectors, Fresnel) goes into tables, and tone mapping plus sRGB is one table indexed by `sqrt(x)`. About 90 ns a pixel. `shading="gel"` brings back the simple gel light.
+Full device resolution (up to 2×), about 2 ms a frame for a hero-sized blob. Without WebGL, or with `shading="gel"` set before the element connects, it falls back to the Canvas 2D gel. `src/core/jelly.js` is the same material on the CPU, for `Field.draw(…, { jelly })`.
 
 ### Cost
 

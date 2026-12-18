@@ -6,6 +6,7 @@
 
 import { GooElement, define } from '../core/element.js';
 import { Field } from '../core/field.js';
+import { GLField } from '../core/glfield.js';
 import { Spring, Spring2 } from '../core/spring.js';
 import { Drips } from '../core/drips.js';
 import { prefersReducedMotion } from '../core/materials.js';
@@ -19,7 +20,10 @@ export class GooBlob extends GooElement {
 :host(:active){cursor:grabbing}
 canvas{position:absolute;left:0;top:0;pointer-events:none}
 </style><canvas part="goo"></canvas>`;
-    this.field = new Field(this.root.querySelector('canvas'));
+    // A real 3D surface on the GPU when it can; the Canvas 2D gel otherwise, or with shading="gel".
+    const cv = this.root.querySelector('canvas');
+    this.gl = this.getAttribute('shading') === 'gel' ? null : GLField.create(cv);
+    this.field = this.gl || new Field(cv);
     this.balls = [];
     this.probe = { s: new Spring2(), r: new Spring(0) };
     this.ptr = { x: 0, y: 0, in: false };
@@ -118,7 +122,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     this.P = Math.ceil(Math.min(w, h) * 0.5);
     // Big blobs render at a lower resolution: the shading is smooth anyway, and it keeps
     // a hero-sized blob under ~4 ms a frame.
-    this.field.quality = Math.min(1, Math.sqrt(30000 / (w * h)) / Math.min(globalThis.devicePixelRatio || 1, 1.5));
+    if (!this.gl) this.field.quality = Math.min(1, Math.sqrt(30000 / (w * h)) / Math.min(globalThis.devicePixelRatio || 1, 1.5));
     const PB = this.P + Math.ceil(R * 1.4);
     this.field.resize(w + this.P * 2, h + this.P + PB);
     this.field.canvas.style.left = this.field.canvas.style.top = -this.P + 'px';
@@ -201,27 +205,50 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     this.drips.prims(prims, P, P);
     const p = this.ptr;
     const light = p.in ? [(p.x / this.w - 0.5) * 1.2, (p.y / this.h - 0.5) * 1.2] : null;
-    if (this.getAttribute('shading') === 'gel') return this.field.draw(prims, this.pal, { bevel: this.R * 0.45, light });
+    if (!this.gl) return this.field.draw(prims, this.pal, { bevel: this.R * 0.45, light });
+    // A smooth union is leaner than a metaball field: balls a bit bigger, and an explicit
+    // neck toward any piece pulled away, thinning as it stretches.
+    let gx = 0, gy = 0;
+    for (const b of this.balls) (gx += b.s.x), (gy += b.s.y);
+    gx = gx / this.balls.length + P;
+    gy = gy / this.balls.length + P;
+    const nb = this.balls.length;
+    for (let i = 0; i < nb; i++) {
+      const b = this.balls[i], q = prims[i];
+      q.r *= 1.22;
+      const d = Math.hypot(q.x - gx, q.y - gy), rest = this.R * 0.62;
+      if (d > rest + this.R * 0.15) {
+        const k = Math.max(0, 1 - (d - rest) / (this.R * 2.2 / Math.sqrt(this.mat.stick)));
+        if (k > 0) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: b.r * (0.2 + 0.45 * k) });
+      }
+    }
+    if (this.probe.r.x > 0.5) {
+      const q = prims[nb];
+      // Grows in smoothly (no needle while tiny), attached by a neck.
+      const k = Math.min(1, Math.max(0, (q.r - this.R * 0.05) / (this.R * 0.15)));
+      q.r *= 1.22 * k * k * (3 - 2 * k);
+      if (q.r > 1) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: q.r * 0.6 });
+    }
     // Jelly: the candy material, tuned by the goo. High surface tension = smooth varnish
-    // (honey), low = matte velvet (gum). Heavy goo rolls its skin slower.
-    const m = this.mat, sf = m.surface;
-    let cx = 0, cy = 0;
-    for (const b of this.balls) (cx += b.s.x), (cy += b.s.y);
-    cx /= this.balls.length;
-    cy /= this.balls.length;
-    const roll = Math.min(0.85, Math.max(0.3, 1 - 0.45 / m.mass));
-    const jelly = {
-      rough: Math.min(0.55, Math.max(0.06, 0.62 - sf * 0.54)),
-      sheen: Math.min(1, Math.max(0.15, 1.25 - sf * 1.05)),
-      clear: Math.min(1, 0.1 + sf * sf),
-      size: this.R * (0.5 + 0.35 * m.mass), // thick goo, wide lazy swirls
-      x: cx * roll + Math.sin(this.t * 0.11) * this.R * 0.3,
-      y: cy * roll + Math.cos(this.t * 0.07) * this.R * 0.3,
-      wobble: this.wob || 0,
-      t: this.t,
-      r: this.R,
-    };
-    this.field.draw(prims, this.pal, { bevel: this.R * 0.8, light, jelly });
+    // (honey), low = matte velvet (gum). Heavy goo has wide lazy swirls and rolls slower.
+    const m = this.mat, sf = m.surface, R = this.R;
+    const cx = gx, cy = gy;
+    const roll = 0.6 / m.mass / R;
+    this.field.draw(prims, this.pal, {
+      light,
+      jelly: {
+        rough: Math.min(0.55, Math.max(0.06, 0.62 - sf * 0.54)),
+        sheen: Math.min(1, Math.max(0.15, 1.25 - sf * 1.05)),
+        clear: Math.min(1, 0.1 + sf * sf),
+        size: R * (0.9 + 0.5 * m.mass),
+        blend: R * 0.55,
+        cx, cy,
+        roll: [cy * roll + this.t * 0.04, cx * roll + this.t * 0.03],
+        wobble: this.wob || 0,
+        t: this.t,
+        r: R,
+      },
+    });
   }
 
   settled() {
