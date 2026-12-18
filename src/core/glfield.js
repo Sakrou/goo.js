@@ -18,7 +18,7 @@ const VS = `attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
 
 const FS = `precision highp float;
 uniform vec2 uRes; uniform float uDpr; uniform int uN;
-uniform vec4 uP[${MAX}]; uniform float uR[${MAX}]; uniform float uW[${MAX}];
+uniform vec4 uP[${MAX}]; uniform float uR[${MAX}]; uniform float uR2[${MAX}]; uniform float uW[${MAX}];
 uniform float uK, uT, uWob, uSize, uZ;
 uniform vec3 uC, uL, uD, uK1, uWin;
 uniform vec4 uMat; // rough, clear, sheen, skin
@@ -26,6 +26,21 @@ uniform vec3 uCen; uniform mat3 uRot;
 uniform sampler2D uSkin;
 uniform float uRipple;
 
+// Round cone (Inigo Quilez): radius r1 at a, r2 at b, in the z = 0 plane.
+float sdCone(vec3 p, vec4 s, float r1, float r2){
+  vec3 a = vec3(s.xy, 0.), b = vec3(s.zw, 0.);
+  vec3 ba = b - a, pa = p - a;
+  float l2 = dot(ba, ba), rr = r1 - r2, a2 = l2 - rr * rr;
+  if (a2 <= 1e-4) return min(length(pa) - r1, length(p - b) - r2); // one end swallows the other
+  float il2 = 1. / l2;
+  float y = dot(pa, ba), z = y - l2;
+  vec3 xv = pa * l2 - ba * y;
+  float x2 = dot(xv, xv), y2 = y * y * l2, z2 = z * z * l2;
+  float k = sign(rr) * rr * rr * x2;
+  if (sign(z) * a2 * z2 > k) return sqrt(x2 + z2) * il2 - r2;
+  if (sign(y) * a2 * y2 < k) return sqrt(x2 + y2) * il2 - r1;
+  return (sqrt(x2 * a2 * il2) + y * rr) * il2 - r1;
+}
 float sdCap(vec3 p, vec4 s, float r){
   vec2 pa = p.xy - s.xy, ba = s.zw - s.xy;
   float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
@@ -36,7 +51,8 @@ float sdCap(vec3 p, vec4 s, float r){
 float body(vec3 p){
   float s = 0.;
   for (int i = 0; i < ${MAX}; i++) { if (i >= uN) break;
-    s += uW[i] * exp(-sdCap(p, uP[i], uR[i]) / uK);
+    float d = abs(uR2[i] - uR[i]) < .01 ? sdCap(p, uP[i], uR[i]) : sdCone(p, uP[i], uR[i], uR2[i]);
+    s += uW[i] * exp(-d / uK);
   }
   return -uK * log(max(s, 1e-30));
 }
@@ -68,7 +84,7 @@ void main(){
   for (int i = 0; i < ${MAX}; i++) { if (i >= uN) break;
     vec2 pa = xy - uP[i].xy, ba = uP[i].zw - uP[i].xy;
     float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
-    if (uW[i] > .01) near = min(near, length(pa - ba * h) - uR[i]);
+    if (uW[i] > .01) near = min(near, length(pa - ba * h) - max(uR[i], uR2[i]));
   }
   if (near > uK * 3. + uRipple * .05 + 4.) discard;
   float d0 = map(vec3(xy, 0.));
@@ -192,7 +208,7 @@ export class GLField {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.u = {};
-    for (const n of ['uRes', 'uDpr', 'uN', 'uP', 'uR', 'uW', 'uK', 'uT', 'uWob', 'uSize', 'uZ', 'uC', 'uL', 'uD', 'uK1', 'uWin', 'uMat', 'uCen', 'uRot', 'uSkin', 'uRipple'])
+    for (const n of ['uRes', 'uDpr', 'uN', 'uP', 'uR', 'uR2', 'uW', 'uK', 'uT', 'uWob', 'uSize', 'uZ', 'uC', 'uL', 'uD', 'uK1', 'uWin', 'uMat', 'uCen', 'uRot', 'uSkin', 'uRipple'])
       this.u[n] = gl.getUniformLocation(p, n);
     // Swirl skin as a repeating luminance texture.
     const m = skinMap({ size: 256 });
@@ -210,6 +226,7 @@ export class GLField {
     this.P = new Float32Array(MAX * 4);
     this.R = new Float32Array(MAX);
     this.W = new Float32Array(MAX);
+    this.R2 = new Float32Array(MAX);
     gl.clearColor(0, 0, 0, 0);
     canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
   }
@@ -244,8 +261,9 @@ export class GLField {
       if (n >= MAX || !(p.r > 0.2)) continue;
       P[n * 4] = p.x; P[n * 4 + 1] = p.y; P[n * 4 + 2] = p.x2 ?? p.x; P[n * 4 + 3] = p.y2 ?? p.y;
       R[n] = p.r;
+      this.R2[n] = p.r2 ?? p.r;
       Wt[n] = p.w ?? 1; // 0..1: fade a shape in or out of the goo without a pop
-      top = Math.max(top, p.r);
+      top = Math.max(top, p.r, p.r2 || 0);
       n++;
     }
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -264,6 +282,7 @@ export class GLField {
     gl.uniform4fv(u.uP, P);
     gl.uniform1fv(u.uR, R);
     gl.uniform1fv(u.uW, Wt);
+    gl.uniform1fv(u.uR2, this.R2);
     gl.uniform1f(u.uK, blend);
     gl.uniform1f(u.uT, j.t || 0);
     gl.uniform1f(u.uWob, j.wobble || 0);

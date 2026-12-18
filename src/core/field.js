@@ -50,6 +50,8 @@ export class Field {
    */
   draw(prims, pal, opts = {}) {
     if (!this.img) return;
+    // A round cone (r at one end, r2 at the other) reads as a capsule of the mean radius here.
+    if (prims.some((p) => p.r2 != null)) prims = prims.map((p) => (p.r2 != null ? { ...p, r: (p.r + p.r2) / 2 } : p));
     const s = this.scale, W = this.W, H = this.H, d = this.img.data;
     const n = prims.length;
     if (this.buf.length < n * 6) this.buf = new Float32Array(n * 6);

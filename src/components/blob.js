@@ -8,7 +8,7 @@ import { GooElement, define } from '../core/element.js';
 import { Field } from '../core/field.js';
 import { GLField } from '../core/glfield.js';
 import { Spring, Spring2 } from '../core/spring.js';
-import { Drips } from '../core/drips.js';
+import { Droplets } from '../core/droplets.js';
 import { prefersReducedMotion } from '../core/materials.js';
 
 const sm = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
@@ -30,7 +30,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     this.probe = { s: new Spring2(), r: new Spring(0) };
     this.ptr = { x: 0, y: 0, in: false };
     this.t = Math.random() * 100;
-    this.drips = new Drips({ max: 2, every: [2.2, 4.5] });
+    this.drips = new Droplets({ max: 2, every: [2.2, 4.5] });
     // The pointer is followed outside the element too: the goo reaches for it.
     this._move = (e) => this.move(e);
     this._out = (e) => !e.relatedTarget && ((this.ptr.in = false), this.wake());
@@ -51,7 +51,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
       if (!this.down) return;
       const moved = Math.hypot(this.ptr.x - this.down.x, this.ptr.y - this.down.y);
       if (moved < 6 && performance.now() - this.down.t < 350) this.splash(this.ptr.x, this.ptr.y);
-      else if (this.grab) this.drip(2);
+      else if (this.grab) this.drip(1);
       this.grab = null;
       this.down = null;
       this.wake();
@@ -99,7 +99,8 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
   anchor() {
     let low = null;
     for (const b of this.balls) if (!low || b.s.y + b.r > low.s.y + low.r) low = b;
-    return low && { cx: low.s.x, bottom: low.s.y + low.r * 0.92, w: low.r * 1.3, vx: low.s.vx };
+    // Inside the surface a little, so a new bead grows out of the goo, not under it.
+    return low && { cx: low.s.x, bottom: low.s.y + low.r * (this.gl ? 0.95 : 0.85), w: low.r * 1.1, vx: low.s.vx };
   }
 
   /** Throw the goo outward from a point. */
@@ -111,7 +112,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
       b.s.vx += (dx / d) * k;
       b.s.vy += (dy / d) * k;
     }
-    this.drip(2);
+    this.drip(1);
     this.wake();
   }
 
@@ -126,10 +127,10 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     // Big blobs render at a lower resolution: the shading is smooth anyway, and it keeps
     // a hero-sized blob under ~4 ms a frame.
     if (!this.gl) this.field.quality = Math.min(1, Math.sqrt(30000 / (w * h)) / Math.min(globalThis.devicePixelRatio || 1, 1.5));
-    const PB = this.P + Math.ceil(R * 1.4);
+    const PB = (this.PB = this.P + Math.ceil(R * 1.4));
     this.field.resize(w + this.P * 2, h + this.P + PB);
     this.field.canvas.style.left = this.field.canvas.style.top = -this.P + 'px';
-    this.drips.scale = Math.max(1, R / 30);
+    this.drips.size = R * 0.24;
     const n = Math.max(2, Math.min(16, parseInt(this.getAttribute('count')) || 7));
     const cx = w / 2, cy = h / 2;
     const old = this.balls;
@@ -203,7 +204,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     L[0] += (lt[0] - L[0]) * lk;
     L[1] += (lt[1] - L[1]) * lk;
     this.drips.auto = this.hasAttribute('idle') && !prefersReducedMotion();
-    this.drips.step(dt, this.anchor());
+    this.drips.step(dt, this.anchor(), m, this.h + this.PB);
   }
 
   render() {

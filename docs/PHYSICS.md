@@ -118,6 +118,17 @@ A 400 × 400 blob with 8 balls is about 1.3 M primitive evaluations per frame, a
 
 The nav is the exception: its shapes are plain elements with animated `border-radius`, melted together by an SVG filter (Gaussian blur, then an alpha threshold `19a - 8`). Same physics, cheaper on a strip that never stops breathing. It adds squash and stretch on top: a jelly spring for the height, barely damped so it trembles when it stops, a snout on the leading side, two inner lumps that lean opposite ways when it wobbles and breathe slowly at rest.
 
+### Drops on the 3D blob
+
+`goo-blob` has its own drops (`src/core/droplets.js`), shaped as round cones (a radius at each end):
+
+1. Bead: a bump swells under the goo, fed by it.
+2. Sag: gravity pulls it down; it hangs by a cone-shaped neck, wide at the body, thin at the bead. The neck is viscous: its stiffness drops as it stretches, and it can hold at most half the full weight, so once the bead is heavy enough the fall always starts slow and runs away.
+3. Pinch: the neck thins with length and snaps when it is a thread (or when a brusque move rips the bead off).
+4. Fall: a teardrop stretched by its speed, a tiny satellite droplet from the thread, and the rest of the neck recoiling into the goo from exactly the shape it had.
+
+Heavy, sticky goo (honey) forms and lets go more slowly.
+
 ## Element recipes
 
 | Element | Simulation |

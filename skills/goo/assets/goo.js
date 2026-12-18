@@ -806,6 +806,7 @@ var Field = class {
    */
   draw(prims, pal, opts = {}) {
     if (!this.img) return;
+    if (prims.some((p) => p.r2 != null)) prims = prims.map((p) => p.r2 != null ? { ...p, r: (p.r + p.r2) / 2 } : p);
     const s = this.scale, W = this.W, H = this.H, d = this.img.data;
     const n = prims.length;
     if (this.buf.length < n * 6) this.buf = new Float32Array(n * 6);
@@ -1786,7 +1787,7 @@ var MAX = 40;
 var VS = `attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
 var FS = `precision highp float;
 uniform vec2 uRes; uniform float uDpr; uniform int uN;
-uniform vec4 uP[${MAX}]; uniform float uR[${MAX}]; uniform float uW[${MAX}];
+uniform vec4 uP[${MAX}]; uniform float uR[${MAX}]; uniform float uR2[${MAX}]; uniform float uW[${MAX}];
 uniform float uK, uT, uWob, uSize, uZ;
 uniform vec3 uC, uL, uD, uK1, uWin;
 uniform vec4 uMat; // rough, clear, sheen, skin
@@ -1794,6 +1795,21 @@ uniform vec3 uCen; uniform mat3 uRot;
 uniform sampler2D uSkin;
 uniform float uRipple;
 
+// Round cone (Inigo Quilez): radius r1 at a, r2 at b, in the z = 0 plane.
+float sdCone(vec3 p, vec4 s, float r1, float r2){
+  vec3 a = vec3(s.xy, 0.), b = vec3(s.zw, 0.);
+  vec3 ba = b - a, pa = p - a;
+  float l2 = dot(ba, ba), rr = r1 - r2, a2 = l2 - rr * rr;
+  if (a2 <= 1e-4) return min(length(pa) - r1, length(p - b) - r2); // one end swallows the other
+  float il2 = 1. / l2;
+  float y = dot(pa, ba), z = y - l2;
+  vec3 xv = pa * l2 - ba * y;
+  float x2 = dot(xv, xv), y2 = y * y * l2, z2 = z * z * l2;
+  float k = sign(rr) * rr * rr * x2;
+  if (sign(z) * a2 * z2 > k) return sqrt(x2 + z2) * il2 - r2;
+  if (sign(y) * a2 * y2 < k) return sqrt(x2 + y2) * il2 - r1;
+  return (sqrt(x2 * a2 * il2) + y * rr) * il2 - r1;
+}
 float sdCap(vec3 p, vec4 s, float r){
   vec2 pa = p.xy - s.xy, ba = s.zw - s.xy;
   float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
@@ -1804,7 +1820,8 @@ float sdCap(vec3 p, vec4 s, float r){
 float body(vec3 p){
   float s = 0.;
   for (int i = 0; i < ${MAX}; i++) { if (i >= uN) break;
-    s += uW[i] * exp(-sdCap(p, uP[i], uR[i]) / uK);
+    float d = abs(uR2[i] - uR[i]) < .01 ? sdCap(p, uP[i], uR[i]) : sdCone(p, uP[i], uR[i], uR2[i]);
+    s += uW[i] * exp(-d / uK);
   }
   return -uK * log(max(s, 1e-30));
 }
@@ -1836,7 +1853,7 @@ void main(){
   for (int i = 0; i < ${MAX}; i++) { if (i >= uN) break;
     vec2 pa = xy - uP[i].xy, ba = uP[i].zw - uP[i].xy;
     float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0., 1.);
-    if (uW[i] > .01) near = min(near, length(pa - ba * h) - uR[i]);
+    if (uW[i] > .01) near = min(near, length(pa - ba * h) - max(uR[i], uR2[i]));
   }
   if (near > uK * 3. + uRipple * .05 + 4.) discard;
   float d0 = map(vec3(xy, 0.));
@@ -1958,7 +1975,7 @@ var GLField = class _GLField {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     this.u = {};
-    for (const n of ["uRes", "uDpr", "uN", "uP", "uR", "uW", "uK", "uT", "uWob", "uSize", "uZ", "uC", "uL", "uD", "uK1", "uWin", "uMat", "uCen", "uRot", "uSkin", "uRipple"])
+    for (const n of ["uRes", "uDpr", "uN", "uP", "uR", "uR2", "uW", "uK", "uT", "uWob", "uSize", "uZ", "uC", "uL", "uD", "uK1", "uWin", "uMat", "uCen", "uRot", "uSkin", "uRipple"])
       this.u[n] = gl.getUniformLocation(p, n);
     const m = skinMap({ size: 256 });
     const px = new Uint8Array(m.size * m.size);
@@ -1975,6 +1992,7 @@ var GLField = class _GLField {
     this.P = new Float32Array(MAX * 4);
     this.R = new Float32Array(MAX);
     this.W = new Float32Array(MAX);
+    this.R2 = new Float32Array(MAX);
     gl.clearColor(0, 0, 0, 0);
     canvas.addEventListener("webglcontextlost", (e) => e.preventDefault());
   }
@@ -2009,8 +2027,9 @@ var GLField = class _GLField {
       P2[n * 4 + 2] = p.x2 ?? p.x;
       P2[n * 4 + 3] = p.y2 ?? p.y;
       R[n] = p.r;
+      this.R2[n] = p.r2 ?? p.r;
       Wt[n] = p.w ?? 1;
-      top = Math.max(top, p.r);
+      top = Math.max(top, p.r, p.r2 || 0);
       n++;
     }
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -2028,6 +2047,7 @@ var GLField = class _GLField {
     gl.uniform4fv(u.uP, P2);
     gl.uniform1fv(u.uR, R);
     gl.uniform1fv(u.uW, Wt);
+    gl.uniform1fv(u.uR2, this.R2);
     gl.uniform1f(u.uK, blend);
     gl.uniform1f(u.uT, j.t || 0);
     gl.uniform1f(u.uWob, j.wobble || 0);
@@ -2046,8 +2066,142 @@ var GLField = class _GLField {
   }
 };
 
-// src/components/blob.js
+// src/core/droplets.js
+var rnd2 = (a, b) => a + Math.random() * (b - a);
 var sm = (x) => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+var Droplets = class {
+  /**
+   * size   drop radius at full size, px
+   * max    drops alive at once
+   * every  [min, max] seconds between spontaneous drops, when auto is on
+   */
+  constructor({ size = 14, max = 2, every = [2.2, 4.5] } = {}) {
+    this.size = size;
+    this.max = max;
+    this.every = every;
+    this.list = [];
+    this.wait = rnd2(0.8, 1.6);
+    this.auto = false;
+  }
+  /** u: where under the goo, -0.5 (left) to 0.5 (right). */
+  spawn(A, u = rnd2(-0.3, 0.3)) {
+    if (!A || this.list.filter((d) => !d.fall).length >= this.max) return;
+    const rMax = this.size * rnd2(0.85, 1.15);
+    const x = A.cx + u * A.w;
+    this.list.push({ u, x, vx: 0, L: 0, vL: 0, r: rMax * 0.3, rMax, age: 0, fall: false });
+  }
+  /**
+   * A = { cx, bottom, w, vx } the underside the drops hang from, this frame.
+   * m: material (mass, damping, stick). floor: y past which fallen drops are gone.
+   */
+  step(dt, A, m, floor) {
+    if (this.auto && A) {
+      this.wait -= dt;
+      if (this.wait <= 0) {
+        this.wait = rnd2(this.every[0], this.every[1]);
+        this.spawn(A);
+      }
+    }
+    const slow = 1 / Math.sqrt(m.mass * Math.max(0.6, m.stick));
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const d = this.list[i];
+      d.age += dt;
+      if (!d.fall) {
+        if (!A) {
+          this.snap(d);
+          continue;
+        }
+        const ax = A.cx + d.u * A.w;
+        d.ax = ax;
+        d.top = A.bottom;
+        d.vx += (60 * (ax - d.x) - 7 * d.vx) * dt;
+        d.x += d.vx * dt;
+        d.r += (d.rMax - d.r) * Math.min(1, dt * 1.4 * slow);
+        const mass = (d.r / d.rMax) ** 3;
+        const Lb = d.rMax * 2.6, G = 900 * slow * slow;
+        const k = 2.2 * G / Lb * Math.max(0.04, 1 - d.L / Lb);
+        const g = G * mass;
+        d.vL += (g - k * d.L - 4 * m.damping / 7 * d.vL) * dt;
+        d.L += d.vL * dt;
+        if (d.L < 0) d.L = 0, d.vL = 0;
+        d.neck = d.r * 0.55 * Math.max(0, 1 - d.L / (d.rMax * 2.4)) ** 0.8;
+        if (d.neck < d.r * 0.09 || Math.abs(d.x - ax) > d.rMax * 2.4) this.snap(d, A);
+      } else {
+        d.ft += dt;
+        d.vy += 1800 * dt;
+        d.y += d.vy * dt;
+        d.vx *= 1 - 2 * dt;
+        d.x += d.vx * dt;
+        d.nL += (0 - d.nL) * Math.min(1, dt * 9);
+        if (A) d.ax = A.cx + d.u * A.w, d.top = A.bottom;
+        const s = d.sat;
+        if (s) {
+          s.vy += 1800 * dt;
+          s.y += s.vy * dt;
+        }
+        d.fade = Math.min(1, Math.max(0, (floor - d.y) / (d.rMax * 4)));
+        if (d.y - d.r > floor) this.list.splice(i, 1);
+      }
+    }
+  }
+  snap(d, A) {
+    const y = (d.top ?? 0) - d.r * 0.4 + d.L;
+    d.fall = true;
+    d.y = y;
+    d.vy = Math.max(d.vL, 60);
+    d.vx = d.vx * 0.6 + (A && A.vx || 0) * 0.15;
+    d.nL0 = d.nL = Math.max(1, d.L);
+    d.ax ??= d.x;
+    d.ft = 0;
+    d.nx = d.x;
+    d.nEnd = d.L - d.r * 0.45;
+    d.neck0 = Math.max(0.6, d.neck || 0);
+    d.sat = { x: d.x, y: y - d.r * 1.15, r: d.r * 0.26, vy: d.vy * 0.5 };
+  }
+  /** Push shapes into out, offset by (ox, oy). */
+  prims(out, ox = 0, oy = 0) {
+    for (const d of this.list) {
+      const born = sm(d.age / 0.35);
+      if (!d.fall) {
+        const top = d.top ?? 0, y = top - d.r * 0.4 + d.L;
+        out.push({ x: d.x + ox, y: y + oy, r: d.r, w: born });
+        if (d.L > 0.5)
+          out.push({
+            x: d.ax + ox,
+            y: top - d.r * 0.5 + oy,
+            r: d.r * 0.9,
+            x2: d.x + ox,
+            y2: y - d.r * 0.55 + oy,
+            r2: Math.max(0.6, d.neck),
+            w: born * sm(d.L / (d.r * 0.6))
+          });
+        continue;
+      }
+      const f = d.fade ?? 1;
+      const st = Math.min(d.r * 1.3, d.vy * 0.012);
+      out.push({ x: d.x + ox, y: d.y - st + oy, r: d.r * 0.42, x2: d.x + ox, y2: d.y + oy, r2: d.r, w: f });
+      if (d.sat) out.push({ x: d.sat.x + ox, y: d.sat.y + oy, r: d.sat.r, w: f * sm(d.ft / 0.12) });
+      const k = d.nL / d.nL0;
+      if (k > 0.02)
+        out.push({
+          x: d.ax + ox,
+          y: d.top - d.r * 0.5 + oy,
+          r: d.r * 0.9 * (0.4 + 0.6 * k),
+          x2: d.ax + (d.nx - d.ax) * k + ox,
+          y2: d.top - d.r * 0.5 + d.nEnd * k + oy,
+          r2: Math.max(0.6, d.neck0 + (d.r * 0.3 - d.neck0) * (1 - k)),
+          w: sm(k * 3)
+        });
+    }
+    return out;
+  }
+  get busy() {
+    return this.list.length > 0;
+  }
+};
+
+// src/components/blob.js
+var sm2 = (x) => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
 var GooBlob = class extends GooElement {
   static attrs = ["count", "idle", "shading"];
   setup() {
@@ -2063,7 +2217,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     this.probe = { s: new Spring2(), r: new Spring(0) };
     this.ptr = { x: 0, y: 0, in: false };
     this.t = Math.random() * 100;
-    this.drips = new Drips({ max: 2, every: [2.2, 4.5] });
+    this.drips = new Droplets({ max: 2, every: [2.2, 4.5] });
     this._move = (e) => this.move(e);
     this._out = (e) => !e.relatedTarget && (this.ptr.in = false, this.wake());
     this.addEventListener("pointerdown", (e) => {
@@ -2083,7 +2237,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
       if (!this.down) return;
       const moved = Math.hypot(this.ptr.x - this.down.x, this.ptr.y - this.down.y);
       if (moved < 6 && performance.now() - this.down.t < 350) this.splash(this.ptr.x, this.ptr.y);
-      else if (this.grab) this.drip(2);
+      else if (this.grab) this.drip(1);
       this.grab = null;
       this.down = null;
       this.wake();
@@ -2125,7 +2279,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
   anchor() {
     let low = null;
     for (const b of this.balls) if (!low || b.s.y + b.r > low.s.y + low.r) low = b;
-    return low && { cx: low.s.x, bottom: low.s.y + low.r * 0.92, w: low.r * 1.3, vx: low.s.vx };
+    return low && { cx: low.s.x, bottom: low.s.y + low.r * (this.gl ? 0.95 : 0.85), w: low.r * 1.1, vx: low.s.vx };
   }
   /** Throw the goo outward from a point. */
   splash(x = this.w / 2, y = this.h / 2, force = 1) {
@@ -2135,7 +2289,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
       b.s.vx += dx / d * k;
       b.s.vy += dy / d * k;
     }
-    this.drip(2);
+    this.drip(1);
     this.wake();
   }
   layout() {
@@ -2146,10 +2300,10 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     const R = this.R = Math.min(w, h) * 0.3;
     this.P = Math.ceil(Math.min(w, h) * 0.5);
     if (!this.gl) this.field.quality = Math.min(1, Math.sqrt(3e4 / (w * h)) / Math.min(globalThis.devicePixelRatio || 1, 1.5));
-    const PB2 = this.P + Math.ceil(R * 1.4);
+    const PB2 = this.PB = this.P + Math.ceil(R * 1.4);
     this.field.resize(w + this.P * 2, h + this.P + PB2);
     this.field.canvas.style.left = this.field.canvas.style.top = -this.P + "px";
-    this.drips.scale = Math.max(1, R / 30);
+    this.drips.size = R * 0.24;
     const n = Math.max(2, Math.min(16, parseInt(this.getAttribute("count")) || 7));
     const cx = w / 2, cy = h / 2;
     const old = this.balls;
@@ -2214,7 +2368,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
     L[0] += (lt[0] - L[0]) * lk;
     L[1] += (lt[1] - L[1]) * lk;
     this.drips.auto = this.hasAttribute("idle") && !prefersReducedMotion();
-    this.drips.step(dt, this.anchor());
+    this.drips.step(dt, this.anchor(), m, this.h + this.PB);
   }
   render() {
     if (!this.w) return;
@@ -2235,7 +2389,7 @@ canvas{position:absolute;left:0;top:0;pointer-events:none}
       q.r *= 1.12;
       const d = Math.hypot(q.x - gx, q.y - gy), rest = this.R * 0.62;
       const k = Math.max(0, 1 - (d - rest) / (this.R * 2.2 / Math.sqrt(this.mat.stick)));
-      const w = sm((d - rest) / (this.R * 0.35)) * sm(k / 0.3);
+      const w = sm2((d - rest) / (this.R * 0.35)) * sm2(k / 0.3);
       if (w > 5e-3) prims.push({ x: gx, y: gy, x2: q.x, y2: q.y, r: b.r * (0.2 + 0.45 * k), w });
     }
     if (this.probe.r.x > 0.5) {
@@ -2371,7 +2525,7 @@ var GooCard = class extends GooElement {
 define("goo-card", GooCard);
 
 // src/components/nav.js
-var rnd2 = (a, b) => a + Math.random() * (b - a);
+var rnd3 = (a, b) => a + Math.random() * (b - a);
 var uid = 0;
 var GooNav = class extends GooElement {
   static attrs = ["no-hover", "no-drip", "still", "texture"];
@@ -2542,16 +2696,16 @@ svg{position:absolute;width:0;height:0}
     el.className = "drip";
     neck.className = "neck";
     this.layer.append(neck, el);
-    el.style.borderRadius = `${rnd2(42, 58)}% ${rnd2(42, 58)}% ${rnd2(44, 56)}% ${rnd2(44, 56)}% / ${rnd2(36, 48)}% ${rnd2(36, 48)}% ${rnd2(52, 64)}% ${rnd2(52, 64)}%`;
-    const u = rnd2(-0.32, 0.32);
-    this.drops.push({ el, neck, u, x: B.cx + u * B.w, vx: 0, L: 0, vL: 0, y: 0, vy: 0, r: 2, rMax: rnd2(5.5, 8), neckL: 0, fall: false, a: 1, tw: rnd2(-0.25, 0.25) });
+    el.style.borderRadius = `${rnd3(42, 58)}% ${rnd3(42, 58)}% ${rnd3(44, 56)}% ${rnd3(44, 56)}% / ${rnd3(36, 48)}% ${rnd3(36, 48)}% ${rnd3(52, 64)}% ${rnd3(52, 64)}%`;
+    const u = rnd3(-0.32, 0.32);
+    this.drops.push({ el, neck, u, x: B.cx + u * B.w, vx: 0, L: 0, vL: 0, y: 0, vy: 0, r: 2, rMax: rnd3(5.5, 8), neckL: 0, fall: false, a: 1, tw: rnd3(-0.25, 0.25) });
   }
   stepDrops(dt) {
     const B = this.B;
     if (!this.hasAttribute("no-drip") && !this.hasAttribute("still")) {
       this.wait -= dt;
       if (this.wait <= 0) {
-        this.wait = rnd2(1.6, 3.8);
+        this.wait = rnd3(1.6, 3.8);
         if (B.w) this.addDrop();
       }
     }
